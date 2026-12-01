@@ -34,7 +34,7 @@ if [[ -n "$KEY" ]]; then grep -rlF "$KEY" "$OUT/github" | while read -r f; do se
 # ---------------- 2. HF model: RL 체크포인트 (유효 실험만, set_attr 버그 이전 결과 제외)
 for d in rl/runs_v6/*_s[0-9] rl/runs_v5/*_s[0-9]; do
   [[ "$d" == *INVALID* || ! -f "$d/model.zip" ]] && continue
-  mkdir -p "$OUT/hf_model/$d"; cp "$d"/{model.zip,eval.json} "$OUT/hf_model/$d/"; [[ -f "$d/train_log.json" ]] && cp "$d/train_log.json" "$OUT/hf_model/$d/"
+  mkdir -p "$OUT/hf_model/$d"; cp "$d"/{model.zip,eval.json} "$OUT/hf_model/$d/"; cp "$d"/hybrid_eval_*.json "$OUT/hf_model/$d/" 2>/dev/null || true; [[ -f "$d/train_log.json" ]] && cp "$d/train_log.json" "$OUT/hf_model/$d/"
 done
 [[ -f rl/runs_v6/diag_modes.json ]] && cp rl/runs_v6/diag_modes.json "$OUT/hf_model/rl/runs_v6/"
 cp "$SRC/release/hf_model_README.md" "$OUT/hf_model/README.md"
@@ -52,7 +52,9 @@ mkdir -p "$H/experiments/p1" "$H/experiments/p2" "$H/experiments/p4"
 cp logs/p1k*.csv "$H/experiments/p1/" 2>/dev/null || true; cp logs/p2k*.csv "$H/experiments/p2/" 2>/dev/null || true
 for r in garage flat; do [[ -f logs/p4k_$r/objects.csv ]] && mkdir -p "$H/experiments/p4/$r" && cp logs/p4k_$r/objects.csv "$H/experiments/p4/$r/"; done
 cp logs/p4_summary_k*.txt "$H/experiments/p4/" 2>/dev/null || true
-[[ -d logs/carla_rl ]] && mkdir -p "$H/experiments/carla_rl" && cp logs/carla_rl/*.csv "$H/experiments/carla_rl/" 2>/dev/null || true
+for c in carla_rl carla_rl_shield carla_rl_road carla_rl_hybrid carla_rl_final; do   # CARLA 폐루프: 기존 → 경계 보호 → 연석 재학습 → 하이브리드 → 최종(인지 오차)
+  [[ -d logs/$c ]] && mkdir -p "$H/experiments/$c" && cp logs/$c/*.csv "$H/experiments/$c/" 2>/dev/null || true
+done
 cp sonata/hdmap/paper/kookmin_hdmap_stages.pdf sonata/hdmap/paper/stats*.json "$H/paper/"
 cp "$SRC/release/hf_dataset_README.md" "$H/README.md"
 

@@ -11,6 +11,7 @@ ego: 운동학 자전거 모델 (축거 2.84 m, 소나타 DN8), dt 0.1 s, 조향
   "base"    : u = u_base (기준선)
 판정 (docs/scenario_metrics.md): 돌발 = 충돌 없음 그리고 (min TTC ≥ 1.0 s 또는 정지 후 min gap ≥ 1.0 m),
   공사 = 충돌 없음, 콘 횡 이격 ≥ 0.5 m, 작업자 ≥ 1.5 m, 60 s 안 통과. 발동 시 정지거리 안이면 회피 불가(평가 분모 제외)."""
+import copy
 import math
 
 import gymnasium as gym
@@ -69,10 +70,18 @@ class Obj:
 class ScenarioEnv(gym.Env):
     metadata = {"render_modes": []}
 
-    def __init__(self, kinds=None, mode="residual", seed=0, alpha=0.0, reward_v=2, occl=False, gate=False, cost_v="ttc", cost_scale=None, post=False):
+    def __init__(self, kinds=None, mode="residual", seed=0, alpha=0.0, reward_v=2, occl=False, gate=False, cost_v="ttc", cost_scale=None, post=False, road=False, dr=False, det_cone=None, perc=False):
         # 기여 모듈 (v6 위): occl = 가림 인지 관측(가려진 영역 특징 4 개), gate = 개입 게이트(잔차 × g, g 에 개입 비용)
         #   lag_lambda (학습기가 바꿈) = 제약 PPO 라그랑주 승수: 보상 −λ·cost, cost = TTC<1.5 s 스텝 + 충돌 5
         #   kind_w (학습기가 바꿈) = 실패 기반 커리큘럼 시나리오 추첨 가중치
+        # road: 캠퍼스 도로처럼 차로 끝 = 연석 (기존: 바깥 1 m 갓길이 있다고 가정 → CARLA 에서 연석에 걸려 정지 34 %, 2026-12-01)
+        #       ego 가장자리가 도로 끝 [−LW/2, 1.5 LW] 을 0.2 m 넘으면 이탈(연석), 0.3 m 안으로 붙으면 벌점
+        # dr: 조향 영역 무작위화 — 실효 이득 k ∈ [0.75, 1.0] (CARLA 실측 0.73–0.91), 1 차 지연 τ ∈ [0, 0.15] s
+        self.det = dict(DET, **({"cone": float(det_cone)} if det_cone else {}))   # det_cone: 콘 인지 거리 (기본 10 m = HiP-AD 카메라, 30 m = LiDAR 융합)
+        # perc: HiP-AD 형 인지 오차 — 지연 0.1 s, 누락(거리²에 비례, 한 번 놓치면 0.5 확률로 이어짐 = 시간적 상관),
+        #       종방향 거리 오차 σ 2 %·d (문제 1 vcam 보정 후 |오차| 1.9 %), 횡 σ 0.15 m, 속도 σ 0.3 m/s (AR(1) ρ 0.8). 참값은 충돌 판정에만
+        self.perc = perc; self._dq = []; self._dkey = None; self._dcache = []; self._miss = {}; self._nz = {}; self.prng = np.random.default_rng(seed + 7)
+        self.road, self.dr = road, dr; self.k_st, self.tau_st, self.st_act = 1.0, 0.0, 0.0
         self.post = post; self.occl, self.gate = occl, gate; self.lag_lambda = 0.0; self.kind_w = None; self.lag_k = None
         # cost_v: "ttc" = TTC<1.5 s 스텝 (등속 가정 → 양보 중인 대향차와의 정상 교행까지 위험으로 셈: 공사 전문가 정책도 cost 36)
         #         "rss" = 돌발(trigger)은 TTC 그대로, 대향차는 RSS 반대 방향 안전거리 위반일 때만 (둘 다 ρ=0.5 s 반응 후 4 m/s² 로 서도 부딪히는 거리)
@@ -137,6 +146,10 @@ class ScenarioEnv(gym.Env):
         else: self.kind = self.kinds[self.rng.integers(len(self.kinds))]
         self.stall = 0; self.cost = 0.0; self.cost_n = 0.0; self.g_sum = 0.0; self.g_on = 0
         self.objs = self._setup(self.kind)
+        self._dq = []; self._dkey = None; self._miss = {}; self._nz = {}
+        if seed is not None: self.prng = np.random.default_rng(seed + 7)
+        self.st_act = 0.0
+        if self.dr: self.k_st, self.tau_st = float(self.rng.uniform(0.75, 1.0)), float(self.rng.uniform(0.0, 0.15))
         self.x, self.y, self.h = 0.0, 0.0, 0.0; self.v = self.v_cruise
         self.t = 0.0; self.prev = np.zeros(2); self.hist = []
         self.go = False; self.avoidable = True; self.v_trig = 0.0; self.y_ref = 0.0
@@ -150,14 +163,31 @@ class ScenarioEnv(gym.Env):
     def _visible(self, o):
         if o.cls == "car" and o.role != "oncoming" and o.occluder: return True
         d = math.hypot(o.x - self.x, o.y - self.y)
-        if d > DET[o.cls] or o.x < self.x - 5: return False
+        if d > self.det[o.cls] or o.x < self.x - 5: return False
         cam = np.array([self.x + 1.9, self.y])
         for oc in self.objs:
             if oc.occluder and oc is not o and seg_hits_box(cam, np.array([o.x, o.y]), oc.box()): return False
         return True
 
     def _detect(self):
-        return [o for o in self.objs if self._visible(o)]
+        true = [o for o in self.objs if self._visible(o)]
+        if not self.perc: return true
+        key = round(self.t, 4)
+        if key == self._dkey: return self._dcache
+        r = self.prng; out = []
+        for o in true:
+            if o.cls == "car" and o.occluder and o.role != "oncoming": out.append(o); continue      # 갓길 주차 차량(지도·정적)은 그대로
+            d = math.hypot(o.x - self.x, o.y - self.y); R = self.det[o.cls]; k = id(o)
+            p = (0.05 if o.cls == "cone" else 0.03 + 0.20 * (d / R) ** 2)
+            if self._miss.get(k): p = max(p, 0.5)
+            self._miss[k] = r.random() < p
+            if self._miss[k]: continue
+            e = self._nz.get(k, np.zeros(3)); sig = np.array([0.02 * d if o.cls != "cone" else 0.1, 0.15 if o.cls != "cone" else 0.1, 0.3 if o.cls != "cone" else 0.0])
+            e = 0.8 * e + 0.6 * sig * r.standard_normal(3); self._nz[k] = e
+            c = copy.copy(o); c.uid = k; c.x += e[0]; c.y += e[1]; c.v = max(0.0, o.v + e[2]); out.append(c)
+        self._dq.append(out); self._dq = self._dq[-3:]
+        self._dkey = key; self._dcache = self._dq[-2] if len(self._dq) >= 2 else []          # 지연 1 스텝 (0.1 s)
+        return self._dcache
 
     def _base_now(self):
         st = float(np.clip(-(0.12 * (self.y - self.y_ref) + 0.9 * self.h), -0.5, 0.5)); return np.array([st, self.base_u[1]])
@@ -250,7 +280,10 @@ class ScenarioEnv(gym.Env):
         steer, acc = float(np.clip(u[0], -0.5, 0.5)), float(np.clip(u[1], -8.0, 3.0)); self.last_u = (steer, acc)   # CARLA 폐루프(rl/carla_rl_eval.py)가 같은 제어량을 실제 차에 넣음
         x0 = self.x
         self.v = max(0.0, self.v + acc * DT)
-        self.h += self.v / WB * math.tan(steer) * DT; self.h = (self.h + math.pi) % (2 * math.pi) - math.pi
+        if self.dr:
+            self.st_act += (steer - self.st_act) * (1.0 if self.tau_st < 1e-3 else min(1.0, DT / self.tau_st)); steer_k = self.k_st * self.st_act
+        else: steer_k = steer
+        self.h += self.v / WB * math.tan(steer_k) * DT; self.h = (self.h + math.pi) % (2 * math.pi) - math.pi
         self.x += self.v * math.cos(self.h) * DT; self.y += self.v * math.sin(self.h) * DT; self.t += DT
         # 돌발 발동: ego 가 지점까지 ttc_trig 안에 닿으면
         if not self.go and self.kind in POP:
@@ -304,6 +337,9 @@ class ScenarioEnv(gym.Env):
         r -= 0.002 * steer ** 2 * self.v ** 2 + 0.0005 * acc ** 2
         r -= 0.05 * float(a @ a) * (self.mode == "residual")
         if self.y > LW / 2: r -= 0.02                               # 대향 차로 점유
+        if self.road:
+            m = min(self.y - EGO_W / 2 + LW / 2, 1.5 * LW - self.y - EGO_W / 2)    # ego 가장자리 ~ 가까운 도로 끝 거리
+            if m < 0.3: r -= 0.3 * (0.3 - m)
         c_step = float(ttc_now < 1.5) + 5.0 * float(col); self.cost += c_step
         c_step *= self.cost_scale.get(self.kind, 1.0); self.cost_n += c_step      # 라그랑주 쪽은 정규화 cost
         r -= (self.lag_k.get(self.kind, 0.0) if self.lag_k else self.lag_lambda) * c_step
@@ -313,7 +349,7 @@ class ScenarioEnv(gym.Env):
         term = trunc = False; success = False
         if col:
             self.collided = True; self.v_impact = self.v; r -= 100; term = True
-        elif self.y < -LW / 2 - 1.0 or self.y > LW * 1.5:
+        elif (self.y < -LW / 2 + EGO_W / 2 - 0.2 or self.y > 1.5 * LW - EGO_W / 2 + 0.2) if self.road else (self.y < -LW / 2 - 1.0 or self.y > LW * 1.5):
             r -= 50; term = True                                     # 도로 이탈
         elif self.x > self.goal_x:
             term = True; success = self._success(); r += 20 if success else 0

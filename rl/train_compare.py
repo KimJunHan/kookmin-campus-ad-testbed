@@ -15,8 +15,13 @@ from stable_baselines3.common.vec_env import DummyVecEnv
 ap = argparse.ArgumentParser(); ap.add_argument("--algo", required=True); ap.add_argument("--seed", type=int, default=0)
 ap.add_argument("--steps", type=int, default=300000); ap.add_argument("--reward_v", type=int, default=2); ap.add_argument("--eval_eps", type=int, default=50); ap.add_argument("--eval_only", action="store_true")
 ap.add_argument("--mods", default="", help="PPO 기여 모듈 쉼표 목록: occl(가림 인지 관측), lag(제약 PPO 라그랑주), klag(시나리오별 라그랑주 승수), rlag(lag + RSS 대향차 cost + 기준 정책 정규화 예산), gate(개입 게이트), cur(실패 기반 커리큘럼), post(진입 이후 통과 폭 관측 + 교착 벌점)")
+ap.add_argument("--init", default="", help="이어 학습: runs_v<rv>/<폴더> 의 모델·λ 에서 시작 (mods 에 ft 를 넣어 폴더 구분)")
+ap.add_argument("--lr", type=float, default=3e-4)
 ap.add_argument("--cost_budget", type=float, default=2.0, help="lag: 에피소드당 허용 cost (TTC<1.5 s 스텝 수 + 충돌 5)"); a = ap.parse_args()
 MODS = set(filter(None, a.mods.split(","))); EKW = dict(occl="occl" in MODS, gate="gate" in MODS)
+if "perc" in MODS: EKW["perc"] = True   # HiP-AD 형 인지 오차 (지연·누락·거리 오차)
+if "road" in MODS: EKW["road"] = True   # 차로 끝 = 연석 (캠퍼스 도로)
+if "dr" in MODS: EKW["dr"] = True       # 조향 이득·지연 무작위화
 if "post" in MODS: EKW["post"] = True   # 진입 이후: 통과 폭·양보 관측 + 교착 벌점
 if "rlag" in MODS:   # 기준 정책 정규화 예산: 대향차 위험은 RSS 로, 공사·폐쇄 cost 는 ×2/20 (rl/_scripted_cost.py 기준 운전 RSS cost ≈ 20)
     EKW.update(cost_v="rss", cost_scale={"construction": 0.1, "construction_closure": 0.1})
@@ -67,8 +72,13 @@ elif a.algo == "sac":
 elif a.algo in ("ppo", "arpo"):
     venv = make_vec_env(lambda: ScenarioEnv(mode=mode, reward_v=a.reward_v, **EKW), n_envs=8, seed=a.seed, vec_env_cls=DummyVecEnv)
     model = PPO("MlpPolicy", venv, seed=a.seed, device="cpu", n_steps=1024, batch_size=256, n_epochs=10, gamma=0.99, gae_lambda=0.95, clip_range=0.2,
-                ent_coef=0.0, learning_rate=3e-4, policy_kwargs=dict(net_arch=dict(pi=[256, 256], vf=[256, 256])), verbose=0)
+                ent_coef=0.0, learning_rate=a.lr, policy_kwargs=dict(net_arch=dict(pi=[256, 256], vf=[256, 256])), verbose=0)
     cb = Contrib(venv.get_attr("kinds")[0]) if MODS else None
+    if a.init:
+        src = os.path.join(os.path.dirname(os.path.abspath(__file__)), f"runs_v{a.reward_v}", a.init)
+        model = PPO.load(os.path.join(src, "model"), env=venv, device="cpu", learning_rate=a.lr, seed=a.seed)
+        if cb and os.path.exists(os.path.join(src, "train_log.json")):
+            cb.lam = json.load(open(os.path.join(src, "train_log.json")))[-1]["lam"]; venv.env_method("set_param", "lag_lambda", cb.lam)
     model.learn(a.steps, callback=Alpha(a.steps) if a.algo == "arpo" else cb)
     if cb: json.dump(cb.log, open(os.path.join(out, "train_log.json"), "w"))
 train_s = time.time() - t0

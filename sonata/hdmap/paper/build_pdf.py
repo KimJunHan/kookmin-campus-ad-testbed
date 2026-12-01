@@ -353,6 +353,75 @@ story += [PageBreak(), H1("S9. 지도 활용 3: 실차 리그·캠퍼스 지형�
                 "→ 점 수 규칙은 차량에만, 보행자는 카메라 가시율로. 주차장 가림은 기둥(0–2 %)이 아니라 주차 차량(52–68 %)이 원인이다."),
               fig("fig13_p4_policy", "<b>Fig. 13.</b> 라벨러 가시율 판단 잡음에 따른 GT↔배경 뒤집힘. 실선 이진 정책, 점선 Ignore 띠 정책.", width=W * 0.6)]
 
+
+# ---------------------------------------------------------------- S10 전체 시나리오와 성능 개선
+import sys as _sys; _sys.path.insert(0, os.path.join(D, "../../../rl")); from carla_summary import summarize as _csum
+def _j(p_):
+    return json.load(open(p_)) if os.path.exists(p_) else None
+_RD = "ppo+dr+occl+post+rlag+road_s1"; _RV = os.path.join(D, "../../../rl/runs_v6")
+_E0, _E1 = _j(f"{_RV}/ppo+occl+post+rlag_s1/eval.json"), _j(f"{_RV}/{_RD}/eval.json"); _H10, _H30 = _j(f"{_RV}/{_RD}/hybrid_eval_c10.json"), _j(f"{_RV}/{_RD}/hybrid_eval_c30.json")
+_HF = _j(f"{_RV}/ppo+dr+ft+occl+perc+post+rlag+road_s0/hybrid_eval_c30_perc_cap.json")
+_CS = {k: _csum(os.path.join(D, f"../../../logs/{k}")) for k in ("carla_rl", "carla_rl_shield", "carla_rl_road", "carla_rl_hybrid", "carla_rl_final")}
+def _cv(d, fam, key):
+    v = _CS.get(d, {}).get(fam); return f"{v[key] * 100:.1f}" if v else "진행 중"
+_hyc = next((f for f in _CS.get("carla_rl_hybrid", {}) if f.startswith("hybrid30")), None)
+_KN = [("ped_occluded", "가림 보행자"), ("bike_occluded", "가림 자전거"), ("scooter_cutin", "킥보드 끼어들기"), ("ped_dart", "보행자 튀어나옴"),
+       ("moto_cross", "오토바이 횡단"), ("construction", "공사 구간"), ("construction_closure", "차로 폐쇄"), ("parked_clear", "주차 차량 통과")]
+_r2 = [["시나리오", "기존 +post", "재학습", "하이브리드 10 m", "하이브리드 30 m", "최종(인지 오차)"]]
+for k, kn in _KN:
+    _r2.append([kn, f"{_E0[k]['sr'] * 100:.0f}" if _E0 else "-", f"{_E1[k]['sr'] * 100:.0f}" if _E1 else "-",
+                f"{_H10['res'][k].get('ok', 0) / _H10['n'] * 100:.0f}" if _H10 else "-", f"{_H30['res'][k].get('ok', 0) / _H30['n'] * 100:.0f}" if _H30 else "-",
+                f"{_HF['res'][k].get('ok', 0) / _HF['n'] * 100:.0f}" if _HF else "-"])
+_r2.append(["평균", f"{sum(_E0[k]['sr'] for k, _ in _KN) / 8 * 100:.1f}" if _E0 else "-", f"{sum(_E1[k]['sr'] for k, _ in _KN) / 8 * 100:.1f}" if _E1 else "-",
+            f"{_H10['sr'] * 100:.1f}" if _H10 else "-", f"{_H30['sr'] * 100:.1f}" if _H30 else "-", f"{_HF['sr'] * 100:.1f}" if _HF else "-"])
+_rc = [["구성", "성공", "충돌", "시간 초과·판정 미달", "CARLA 접촉"]]
+for lab_, d_, f_ in [("PID 기본 제어기", "carla_rl", "base"), ("기존 +post", "carla_rl", "ppo+occl+post+rlag"), ("기존 +post + 경계 보호", "carla_rl_shield", "ppo+occl+post+rlag"),
+                     ("재학습 (연석·무작위화)", "carla_rl_road", "ppo+dr+occl+post+rlag+road"), ("하이브리드 30 m + 경계 보호", "carla_rl_hybrid", _hyc),
+                     ("최종: + 인지 오차 + 가림 제한", "carla_rl_final", next(iter(_CS.get("carla_rl_final", {})), None))]:
+    _rc.append([lab_] + [_cv(d_, f_, k) for k in ("sr", "coll", "timeout", "contact")])
+_PK = []
+for i in range(1, 8):
+    f_ = os.path.join(D, f"../../../logs/carla_park{i}.csv")
+    if os.path.exists(f_):
+        rr = list(csv.DictReader(open(f_)))
+        if rr: _PK.append([f"#{i}", f"{float(rr[-1]['t']):.0f} s", f"{float(rr[-1]['goal_dist']):.2f} m", f"{abs(float(rr[-1]['goal_dyaw_deg'])):.0f}°"])
+story += [PageBreak(), H1("S10. 전체 시나리오 목록과 성능 개선"),
+          P("2026-11-27에 정한 순서는 (1) 마이크로모빌리티 돌발, (2) 공사 구간, (3) StradVision 4 문제의 캠퍼스판, (4) 지하주차장 주차이고, "
+            "지도 완성 후 Autoware psim에서 장애물 차량·학생 보행자·싱크홀을 시험한다. 모두 같은 국민대 HD Map과 CARLA 3D 월드에서 수행했다."),
+          table([["구분", "시나리오", "환경", "상태 / 핵심 결과"],
+                 ["(1) 돌발 5종", "가림 보행자, 가림 자전거, 킥보드 끼어들기, 보행자 튀어나옴, 오토바이 횡단", "2D 학습 + CARLA", "완료 (S8), 아래에서 개선"],
+                 ["(2) 공사 2종", "공사 구간(차로 절반 + 대향차 3대), 차로 폐쇄(작업자·바리케이드)", "2D 학습 + CARLA", "완료, 하이브리드 계획기로 개선"],
+                 ["주차 차량", "갓길 주차 차량 옆 통과", "2D 학습 + CARLA", "완료"],
+                 ["(3) SV 문제 1", "단안 3D 거리 편향: 리그 x 보정 x 도로(평지·경사·주차장)", "CARLA 캠퍼스", "완료 (S9)"],
+                 ["(3) SV 문제 2", "미학습 물체 8종", "CARLA 캠퍼스", "완료 (S9)"],
+                 ["(3) SV 문제 3", "차선 검출 약점 탐색", "CARLA Town05/10HD", "타운 완료, 캠퍼스판 미실행"],
+                 ["(3) SV 문제 4", "GT/Ignore/BG 규칙", "CARLA 캠퍼스·주차장", "완료 (S9)"],
+                 ["(4) 주차", "Autoware freespace 주차 (지하 B1)", "CARLA 지하주차장", "최종 도착 오차 0.50 m, 8°"],
+                 ["psim", "장애물 차량, 학생 보행자, 싱크홀, 주차장 통로", "Autoware psim", "미실행 (지도 완성 후)"]],
+                [24 * mm, 66 * mm, 32 * mm, W - 122 * mm]),
+          H2("문제 3 (차선 검출 약점 탐색)"),
+          P("Town05/10HD 4,319 프레임에서 F1 분산의 48 %가 위치 x 날씨 상호작용이고, 시간적 불일치 기반 표본 추출은 2 % 예산에서 정밀도 1.00 (무작위 0.09), "
+            "30 % 예산에서 사건 포착률 82 %였다. 캠퍼스판(국민대 경로 x 날씨 6 x 시간대 x 평지·경사·주차장 진입·지하)은 아직 실행하지 않았다. "
+            "지하 주차칸 선의 차선 오인, 경사 정점에서 먼 차선 소실이 캠퍼스 고유 후보이다."),
+          H2("지하주차장 주차 (Autoware freespace)"),
+          P("주차장 Lanelet2 지도와 Autoware freespace 계획기로 통로 주행 후 주차칸에 진입한다. 막힌 원인을 하나씩 제거했다(scripts/parking_tune.sh): "
+            "회전 때 차 모서리가 주행 가능 영역 밖 → 정적 영역 확장, 전진→후진 전환점에서 0.5–0.8 m 옆으로 벗어난 채 정지 → 도착 판정 완화, "
+            "5 km/h 후진 추종 오차 → 속도 하향, 30–40 % 층간 경사로 → 피치 보상 상한 확장."),
+          table([["실행", "경과", "목표 거리", "방위 오차"]] + _PK, [20 * mm, 30 * mm, 30 * mm, 30 * mm]),
+          H2("성능 개선: 실패 분해와 하이브리드 구조"),
+          P("CARLA에서 성공률이 50 % 아래였던 원인을 분해했다. (1) 2D 학습 도로가 차로 밖 1 m 갓길을 허용해, 정책이 회피 때 도로 끝까지 붙었고 캠퍼스 연석에 걸려 정지했다(CARLA 접촉 77 %). "
+            "(2) 공사·차로 폐쇄는 대향차 틈을 보고 들어가는 판단 문제이며, 카메라 콘 인지 10 m로는 13 m/s에서 정지 거리가 모자라 어떤 제어기로도 일부 충돌이 남는다. "
+            "개선은 세 가지다. 학습 환경에 연석(ego 가장자리가 도로 끝을 0.2 m 넘으면 이탈, 0.3 m 안이면 벌점)과 조향 이득 0.75–1.0·지연 0–0.15 s 무작위화를 넣어 재학습했고, "
+            "공사 구역(콘·작업자를 본 뒤)에서는 규칙 기반 계획기(본 콘 기억 → 필요 횡위치, 45 m 안 접근 대향차가 없을 때 진입, 계획 횡구간 물체 앞 정지 곡선)가 운전한다. "
+            "콘은 소나타 VLP-32C LiDAR 융합으로 30 m에서 인지한다고 두었다. 실행 시에는 도로 양 끝 경계 보호(Frenet d 범위)를 둔다."),
+          table(_r2, [34 * mm] + [(W - 34 * mm) / 5] * 5),
+          Paragraph("2D 성공률 %(고정 시드 50 회). 재학습·하이브리드는 연석 도로 조건. 최종 = 인지 오차 환경 이어 학습(s0) + 하이브리드 + 가림 속도 제한·서행 진입, 인지 오차 조건 평가.", st["cap"]),
+          P("인지 오차 모델: HiP-AD 형 지연 0.1 s, 거리 제곱에 비례하는 누락(한 번 놓치면 0.5 확률로 이어짐), 종방향 거리 오차 σ 2 %(문제 1 보정 후 |오차| 1.9 %), 횡 σ 0.15 m, 속도 σ 0.3 m/s(AR(1)). "
+            "오차를 넣으면 하이브리드 성공률이 95 → 86 %로 떨어졌고, (1) 인지 오차 환경에서 100만 스텝 이어 학습, (2) 규칙 계획기에 1 s 추적 기억, "
+            "(3) 가림 물체 앞 속도 제한·서행 진입(Autoware occlusion_spot과 같은 생각)으로 회복했다."),
+          table(_rc, [52 * mm] + [(W - 52 * mm) / 4] * 4),
+          Paragraph("CARLA 국민대 3D 월드 폐루프 %(3 경로 x 8 종 x 5 회 x 정책 시드). CARLA 접촉은 충돌 센서(연석·정적 지형 포함).", st["cap"])]
+
 story += [PageBreak(), H1("요약과 한계"),
           table([["단계", "핵심 결과"],
                  ["S1–S2 SLAM·정합", f"정합 잔차 RMSE {al['rmse']:.3f} m (수평 {al['rmse_xy']:.3f}, 수직 {al['rmse_z']:.3f}); 지상 RTK 고정해 대비 RMSE {sl['rmse']:.3f} m"],
@@ -363,13 +432,15 @@ story += [PageBreak(), H1("요약과 한계"),
                  ["S7 활용", "Bench2Drive 형식 HiP-AD 지도 생성; CARLA·Autoware 정·역방향 주행 모두 도착"],
                  ["S7-2 경사도", "교내 도로 경사 중앙값 2.2 %, 길이 46 %가 3 % 초과; 주차장 층 통로 ≈ 0 %, 층간 경사로 11–15 %, 층고 3.7 / 4.05 m"],
                  ["S8 시나리오·RL", "PPO 잔차 + occl + rlag: 성공률 53.4 → 68.2 % (p = 0.002), 충돌 2.3 → 1.6 %; 공사 실패 원인 = 교착 → post로 시드 3/5에서 공사 42–48 %, 평균 71–76 %; CARLA 폐루프 이식"],
-                 ["S9 인지 실험", "vcam + 거리 보정 편향 0.0 %, |오차| 1.9 %; Ignore 띠 정책 뒤집힘 9.7 → 0.2 %"]], [32 * mm, W - 32 * mm]),
+                 ["S9 인지 실험", "vcam + 거리 보정 편향 0.0 %, |오차| 1.9 %; Ignore 띠 정책 뒤집힘 9.7 → 0.2 %"],
+                 ["S10 개선", f"연석·무작위화 재학습 + 공사 구역 규칙 계획기(하이브리드): 2D {(_H30['sr'] * 100 if _H30 else 0):.1f} %, CARLA 결과는 표 참조"]], [32 * mm, W - 32 * mm]),
           Spacer(1, 8), H2("한계"),
           P("• 녹화가 야간·우천이라 노면표시 추출과 HiP-AD 프레임 GT는 보류했다. 주간 bag이 추가되면 같은 파이프라인으로 생성한다."),
           P("• 지하 주차장은 지상과 BEV가 겹치므로 별도 층 지도로 만들 예정이다(분리 기준과 라벨은 준비됨)."),
           P("• 연석선이 짧고 끊겨 있어 Lanelet2 보정은 보수적으로 3개 경계에만 적용되었다. 연석 검출이 개선되면 보정 범위가 넓어진다."),
           P("• CARLA 검증 월드는 평지와 정육면체 건물로 단순화되어 있어 지도 기하·라우팅 검증용이며, 인지 성능 평가에는 쓰지 않았다. S9는 이후 만든 3D 월드(Kookmin_carla_3d)를 쓴다."),
-          P("• S8의 강화학습은 경량 2D 환경에서 학습·평가했다. CARLA 폐루프 검증과 공사·차로 폐쇄 시나리오 해결은 남은 과제이다."),
+          P("• 강화학습 평가의 인지는 참값 + 가림 규칙이다. HiP-AD 검출(지연·누락)을 관측으로 넣은 폐루프와, 콘 30 m 인지를 위한 LiDAR 융합 구현은 남은 과제이다."),
+          P("• StradVision 문제 3의 캠퍼스판과 psim 시나리오(싱크홀 등)는 아직 실행하지 않았다."),
           Spacer(1, 8), H2("파일 위치 (sonata/hdmap/)"),
           table([["단계", "경로"],
                  ["S1 SLAM", "s2_glim/dump_full/ (궤적, 서브맵)"],

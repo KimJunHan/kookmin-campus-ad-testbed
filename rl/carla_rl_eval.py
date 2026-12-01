@@ -23,6 +23,9 @@ ap.add_argument("--policies", default="base,ppo_s0,ppo+occl+rlag_s0"); ap.add_ar
 ap.add_argument("--kinds", default=",".join(KINDS_V3)); ap.add_argument("--eps", type=int, default=3); ap.add_argument("--sites", type=int, default=4)
 ap.add_argument("--out", default="/workspace/sv/logs/carla_rl"); ap.add_argument("--seed0", type=int, default=20000); ap.add_argument("--trace", action="store_true")
 ap.add_argument("--video", default="", help="에피소드별 추적 카메라 프레임(jpg)+meta 저장 폴더 (발표 영상용)")
+ap.add_argument("--shield", type=float, default=0.0, help=">0: 오른쪽 경계 보호 — Frenet d 가 −shield m 보다 오른쪽이면 왼쪽 조향 하한 (캠퍼스 도로는 차로 끝 = 연석)")
+ap.add_argument("--shield_hi", type=float, default=3.4, help="왼쪽 경계 보호: d 상한 (m)")
+ap.add_argument("--perc", action="store_true", help="HiP-AD 형 인지 오차를 모든 정책에 적용")
 ap.add_argument("--site_only", type=int, default=-1); ap.add_argument("--seeds", default="", help="쉼표 구분 시드 (지정 시 eps 대신)")
 a = ap.parse_args(); os.makedirs(a.out, exist_ok=True)
 ROUTE_LEN = 150.0
@@ -103,7 +106,7 @@ BP = {"ped": "walker.pedestrian.0001", "worker": "walker.pedestrian.0030", "bike
       "barrier": "static.prop.streetbarrier"}
 POOL_N = {"ped": 1, "worker": 1, "bike": 1, "scooter": 1, "moto": 1, "parked": 1, "oncoming": 3, "cone": 14, "barrier": 1}
 DZ = {"ped": 0.95, "worker": 0.95}
-pool = {}; park = []; ego = colsens = cam = None; VQ = []
+pool = {}; park = []; ego = colsens = cam = None; VQ = []; VLOSS = []
 
 
 def place_objects(env, route, used):
@@ -134,13 +137,19 @@ def load_policy(name):
     """name: base | <runs 아래 폴더 이름> (예: ppo+occl+rlag_s0). 폴더 이름의 모듈로 env 옵션을 맞춘다"""
     if name == "base": return None, {}
     from stable_baselines3 import PPO
-    mods = set(name.rsplit("_s", 1)[0].split("+")[1:]); kw = dict(occl="occl" in mods, post="post" in mods)
+    if name.startswith("hybrid"):                    # hybrid<콘 인지 m>:<RL 폴더> = 공사 구역은 규칙 계획기(rl/expert.py), 그 밖은 RL
+        from expert import Hybrid
+        pre, base_name = name.split(":", 1); m, kw = load_policy(base_name); cap = pre.endswith("c")     # hybrid30c = + 가림 속도 제한·서행 진입
+        kw = dict(kw, det_cone=float(pre[6:].rstrip("c") or 10))
+        return Hybrid(m, {} if cap else None), kw
+    mods = set(name.rsplit("_s", 1)[0].split("+")[1:]); kw = dict(occl="occl" in mods, post="post" in mods, road="road" in mods, perc="perc" in mods or a.perc)
     if "rlag" in mods: kw.update(cost_v="rss", cost_scale={"construction": 0.1, "construction_closure": 0.1})
     return PPO.load(os.path.join(os.path.dirname(os.path.abspath(__file__)), a.runs, name, "model"), device="cpu"), kw
 
 
 def run_episode(model, kw, route, kind, seed):
     env = ScenarioEnv(kinds=[kind], reward_v=6, **kw); obs, _ = env.reset(seed=seed, options={"kind": kind})
+    if model is not None and hasattr(model, "reset"): model.reset()
     tf = route.to_world(0.0, 0.0, 0.0, 0.3); ego.set_transform(tf); ego.set_target_velocity(carla.Vector3D(0, 0, 0)); ego.apply_control(carla.VehicleControl(brake=1.0))
     used = set(); place_objects(env, route, used)
     for _ in range(5): world.tick()
@@ -158,12 +167,19 @@ def run_episode(model, kw, route, kind, seed):
         if steps: err.append(math.hypot(s - pred[0], d - pred[1]))                # 2D 운동학 1 스텝 예측 vs 실제 CARLA
         env.x, env.y, env.h, env.v = s, d, h, v
         obs = env._obs()
-        act = np.zeros(3, np.float32) if model is None else model.predict(obs, deterministic=True)[0]
+        if model is None: act = np.zeros(3, np.float32)
+        elif hasattr(model, "ex"): act = model(env, obs)                       # Hybrid
+        else: act = model.predict(obs, deterministic=True)[0]
         obs, r, term, trunc, info = env.step(act); done = term or trunc; steps += 1
         st, acc = env.last_u; th, br = 0.0, 0.0
+        if a.shield > 0 and d < -a.shield + 0.25:          # 경계 보호: 경계까지 거리·방위로 왼쪽 조향 하한 (PD), 정책 조향이 더 왼쪽이면 그대로
+            st = max(st, float(np.clip(0.25 * (-a.shield + 0.25 - d) - 0.9 * h, -0.05, 0.35)))
+        if a.shield > 0 and d > a.shield_hi - 0.25:        # 왼쪽(대향 차로 바깥) 경계도 같은 방식 — 회피 때 목표 3.5 m 를 지나쳐 왼쪽 연석에 걸림
+            st = min(st, -float(np.clip(0.25 * (d - a.shield_hi + 0.25) + 0.9 * h, -0.05, 0.35)))
         # 종방향: 진행 방향 속도 직접 지정. CARLA 링컨은 brake 0.1 에서 이미 9–13 m/s² 로 포화하고 저단 엔진 브레이크가 −5 m/s² 라
         # (rl/carla_long_sysid.py) throttle/brake 대응표로는 정책의 작은 감속 명령이 급정지가 됨 → 판단 검증엔 속도 추종 이상화
-        vt = max(0.0, v + acc * DT); fw = T.get_forward_vector(); ego.set_target_velocity(carla.Vector3D(fw.x * vt, fw.y * vt, fw.z * vt))
+        if steps > 1: VLOSS.append(vt_last - v)                                    # 지정 속도 대비 다음 틱 실측 손실 (엔진 브레이크·저항)
+        vt = max(0.0, v + acc * DT); vt_last = vt; fw = T.get_forward_vector(); ego.set_target_velocity(carla.Vector3D(fw.x * vt, fw.y * vt, fw.z * vt))
         if a.trace and steps % 5 == 1:
             print(f"t {env.t:5.1f} s {s:6.1f} d {d:+.2f} h {h:+.3f} v {v:5.2f} vc {lon.vc:5.2f} act {np.round(act, 2)} base {np.round(env.base_u, 2)} u ({st:+.2f}, {acc:+.2f}) th {th:.2f} br {br:.2f} yref {env.y_ref:.2f} go {env.go}", flush=True)
         ego.apply_control(carla.VehicleControl(throttle=0.0, brake=0.0, steer=float(np.clip(-math.atan(math.tan(st) + WB * route.kappa(s)) / (MAXST * float(np.clip(0.93 - 0.01 * v, 0.7, 1.0))), -1, 1))))
@@ -181,6 +197,7 @@ def run_episode(model, kw, route, kind, seed):
                 cv2.imwrite(os.path.join(vdir, f"{steps:05d}.jpg"), arr, [cv2.IMWRITE_JPEG_QUALITY, 92])
                 vmeta.append(dict(i=steps, t=round(env.t, 2), s=round(s, 2), d=round(d, 2), v=round(v, 2), col=int(col_n[0] > col0), envcol=int(env.collided)))
     succ = bool(env._success() and env.x > env.goal_x) if term else False
+    if a.trace and VLOSS: print(f"  v loss per tick: mean {np.mean(VLOSS):+.3f} m/s, at v<2: {np.mean([x for x in VLOSS]) :+.3f}", flush=True); VLOSS.clear()
     if a.trace: print("  ep", kind, seed, "succ", succ, "t", round(env.t, 1), "s", round(env.x, 1), "d", round(env.y, 2), "carla col with", sorted(set(col_who[-50:])) if col_n[0] > col0 else "-", flush=True); col_who.clear()
     if vdir:
         json.dump(dict(policy=PNAME, kind=kind, seed=seed, success=int(succ), collided=int(env.collided), carla_col=int(col_n[0] > col0), t=round(env.t, 1), frames=vmeta), open(os.path.join(vdir, "meta.json"), "w"))
@@ -216,7 +233,7 @@ try:
     sites = [Route(c) for c in find_sites(a.sites)]
     print("sites:", [(round(r.P[0, 0]), round(r.P[0, 1]), f"폭 {r.width:.1f} m", f"경사 {r.grade * 100:+.1f} %", f"방위 변화 {math.degrees(r.yaw[-1] - r.yaw[0]):+.0f}°") for r in sites], flush=True)
     for pname in a.policies.split(","):
-        PNAME = pname; model, kw = load_policy(pname); f = open(os.path.join(a.out, f"{pname}.csv"), "w", newline=""); w = None; t0 = time.time()
+        PNAME = pname; model, kw = load_policy(pname); f = open(os.path.join(a.out, f"{pname.replace(chr(58), '__')}.csv"), "w", newline=""); w = None; t0 = time.time()
         for si, route in enumerate(sites):
             if a.site_only >= 0 and si != a.site_only: continue
             for kind in a.kinds.split(","):
