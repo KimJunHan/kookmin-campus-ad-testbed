@@ -1,0 +1,443 @@
+"""발표 자료: report/presnetation_format.pptx 양식(남색·파랑) → report/kookmin_hdmap_rl_presentation.pptx
+양식 슬라이드를 복제한 골격(ppt_build/skel.pptx: 표지, 목차, 본문 16장(1단 A / 2단 B), Q&A, 감사)에 내용을 채운다.
+수치는 sonata/hdmap/paper/stats*.json 에서 읽는다 (fig10_scenarios.py, _grade_stats.py 를 먼저 돌려 둘 것).
+  python3 report/make_ppt.py"""
+import copy, json, os
+from lxml import etree
+from pptx import Presentation
+from pptx.util import Inches, Pt, Emu
+from pptx.dml.color import RGBColor
+from pptx.enum.shapes import MSO_SHAPE
+from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
+from PIL import Image
+
+R = os.path.dirname(os.path.abspath(__file__)); PAPER = os.path.join(R, "../sonata/hdmap/paper"); FIG = PAPER + "/figs"
+SC = json.load(open(PAPER + "/stats_scen.json")); GR = json.load(open(PAPER + "/stats_grade.json")); ST = json.load(open(PAPER + "/stats.json"))
+CA = json.load(open(PAPER + "/stats_carla.json"))
+NAVY, BLUE, LBLUE, PALE, INK, GREY = RGBColor(0x1F, 0x38, 0x64), RGBColor(0x2E, 0x5C, 0x9A), RGBColor(0xC9, 0xD8, 0xEE), RGBColor(0xEE, 0xF3, 0xFA), RGBColor(0x22, 0x2A, 0x35), RGBColor(0x5A, 0x64, 0x70)
+KO, MATH = "맑은 고딕", "Cambria Math"
+NS = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main", "p": "http://schemas.openxmlformats.org/presentationml/2006/main"}
+
+prs = Presentation(os.path.join(R, "ppt_build/skel.pptx")); S = list(prs.slides)
+
+
+# ------------------------------------------------------------------ 양식 도형 글 바꾸기 (첫 문단·첫 런 서식 유지)
+def sps(slide, name):
+    return slide._element.xpath(f'.//p:sp[p:nvSpPr/p:cNvPr/@name="{name}"]')
+
+
+def set_lines(sp, lines, size=None, bold=None):
+    tx = sp.find("p:txBody", NS); ps = tx.findall("a:p", NS)
+    p0 = ps[0]; ppr = p0.find("a:pPr", NS)
+    runs = tx.findall(".//a:r", NS); r0 = max(runs, key=lambda r: len(r.findtext("a:t", "", NS))) if runs else None
+    rpr = r0.find("a:rPr", NS) if r0 is not None else None
+    if rpr is None: rpr = etree.SubElement(etree.Element("dummy"), f"{{{NS['a']}}}rPr")
+    for p in ps: tx.remove(p)
+    for ln in lines:
+        p = etree.SubElement(tx, f"{{{NS['a']}}}p")
+        if ppr is not None: p.append(copy.deepcopy(ppr))
+        r = etree.SubElement(p, f"{{{NS['a']}}}r"); rp = copy.deepcopy(rpr)
+        if size: rp.set("sz", str(int(size * 100)))
+        if bold is not None: rp.set("b", "1" if bold else "0")
+        r.append(rp); t = etree.SubElement(r, f"{{{NS['a']}}}t"); t.text = ln
+
+
+def frame(slide, title, section, bullets, panels):
+    """양식 본문 슬라이드: 위 제목, 섹션 알약, 요약 글머리 2줄, 패널 제목(1 또는 2)"""
+    for sp in sps(slide, "제목 1"): set_lines(sp, [title])
+    for sp in sps(slide, "TextBox 5"): set_lines(sp, [section])
+    for sp in sps(slide, "TextBox 56"): set_lines(sp, [b for b in bullets if b], size=12.5)
+    for sp, t in zip(sps(slide, "AutoShape 7"), panels): set_lines(sp, [t])
+
+
+# ------------------------------------------------------------------ 새 도형
+def text(slide, x, y, w, h, lines, size=12, color=INK, fill=None, anchor=MSO_ANCHOR.TOP, align=PP_ALIGN.LEFT, gap=3):
+    """lines: 문자열 또는 (문자열, 형식). 형식: 'm' 수식(Cambria Math), 'b' 굵게, 'h' 소제목(남색 굵게), 'c' 캡션"""
+    shp = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE if fill else MSO_SHAPE.RECTANGLE, Inches(x), Inches(y), Inches(w), Inches(h))
+    if fill: shp.fill.solid(); shp.fill.fore_color.rgb = fill; shp.adjustments[0] = 0.06
+    else: shp.fill.background()
+    shp.line.fill.background(); shp.shadow.inherit = False
+    tf = shp.text_frame; tf.word_wrap = True; tf.vertical_anchor = anchor
+    for m in ("margin_left", "margin_right"): setattr(tf, m, Inches(0.1))
+    tf.margin_top = tf.margin_bottom = Inches(0.05)
+    for i, ln in enumerate(lines):
+        s, k = (ln, "") if isinstance(ln, str) else ln
+        p = tf.paragraphs[0] if i == 0 else tf.add_paragraph(); p.alignment = align; p.space_after = Pt(gap)
+        r = p.add_run(); r.text = s; f = r.font
+        f.size = Pt(size + (1 if k == "h" else 0) - (1.0 if k == "c" else 0)); f.name = MATH if k == "m" else KO
+        f.bold = k in ("b", "h"); f.color.rgb = NAVY if k == "h" else (GREY if k == "c" else color)
+        if k == "m":
+            rpr = r._r.get_or_add_rPr()
+            for tag in ("a:ea", "a:cs"):
+                e = rpr.find(tag, NS)
+                if e is None: e = etree.SubElement(rpr, f"{{{NS['a']}}}{tag[2:]}")
+                e.set("typeface", MATH)
+    return shp
+
+
+def image(slide, path, x, y, w, h):
+    iw, ih = Image.open(path).size; s = min(w / iw, h / ih); W, H = iw * s, ih * s
+    return slide.shapes.add_picture(path, Inches(x + (w - W) / 2), Inches(y + (h - H) / 2), Inches(W), Inches(H))
+
+
+def table(slide, rows, x, y, w, colw=None, size=10.5, rowh=0.27, hl_col=None):
+    t = slide.shapes.add_table(len(rows), len(rows[0]), Inches(x), Inches(y), Inches(w), Inches(rowh * len(rows))).table
+    if colw:
+        tot = sum(colw)
+        for j, c in enumerate(colw): t.columns[j].width = Inches(w * c / tot)
+    for i, row in enumerate(rows):
+        t.rows[i].height = Inches(rowh)
+        for j, v in enumerate(row):
+            c = t.cell(i, j); c.text = str(v); c.margin_left = c.margin_right = Inches(0.05); c.margin_top = c.margin_bottom = Inches(0.02)
+            c.vertical_anchor = MSO_ANCHOR.MIDDLE
+            c.fill.solid(); c.fill.fore_color.rgb = NAVY if i == 0 else (LBLUE if (hl_col is not None and j == hl_col) else (PALE if i % 2 == 0 else RGBColor(0xFF, 0xFF, 0xFF)))
+            for p in c.text_frame.paragraphs:
+                p.alignment = PP_ALIGN.LEFT if j == 0 else PP_ALIGN.CENTER
+                for r in p.runs:
+                    r.font.size = Pt(size); r.font.name = KO; r.font.bold = i == 0 or (hl_col is not None and j == hl_col)
+                    r.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF) if i == 0 else INK
+    return t
+
+
+# 패널 안쪽 영역 (양식 둥근 사각형 기준)
+A = (0.85, 2.42, 11.65, 4.75)                     # 1단 패널
+BL, BR = (0.55, 2.82, 5.45, 4.05), (6.5, 2.82, 6.2, 4.05)   # 2단 패널 왼·오른
+
+
+# ================================================================== 1. 표지
+s = S[0]
+for sp in sps(s, "직사각형 3"): set_lines(sp, ["캠퍼스 주행 데이터 기반 HD Map 구축과", "잔차 강화학습 기반 돌발 시나리오 대응"])
+for sp in sps(s, "Rectangle 18"): set_lines(sp, ["2026년 12월", "국민대학교", "VILab"])
+s.notes_slide.notes_text_frame.text = "국민대 캠퍼스 주행 bag 하나로 HD 지도를 만들고, 그 지도의 CARLA 3D 월드에서 돌발 시나리오용 잔차 강화학습을 개발한 과정을 발표합니다."
+
+# ================================================================== 2. 목차
+s = S[1]
+for sp in sps(s, "텍스트 개체 틀 1"): set_lines(sp, ["HD Map 구축 파이프라인 (S1–S7)", "3D 높이와 경사도 측정", "잔차 강화학습과 돌발 시나리오", "CARLA 폐루프 검증과 결론"])
+s.notes_slide.notes_text_frame.text = "지도 구축, 경사도 측정, 강화학습 시나리오, CARLA 검증과 결론 순서로 설명합니다."
+
+# ================================================================== 3. 파이프라인 (A)
+s = S[2]
+frame(s, "Ⅰ. HD Map 구축 ─ 전체 파이프라인", "HD Map 구축",
+      ["Sonata DN8 시험 차량 ROS 2 bag 1개(53 GB, 1,946 s, 야간·우천)와 공개 정사영상만으로 사람의 수작업 라벨 없이 HD 지도를 생성",
+       "센서: VLP-32C LiDAR, 360° 카메라 6대, RTK-INS, CAN  ·  좌표: EPSG:5186 / 로컬 LocalCartesianUTM (광장 원점)"],
+      ["S1 → S7 처리 흐름"])
+image(s, FIG + "/fig1_pipeline.png", A[0], A[1], A[2], 2.9)
+table(s, [["단계", "입력", "방법", "출력"],
+          ["S1–S2 기하", "LiDAR·IMU·RTK", "GLIM SLAM + Umeyama SE(3)", "정합 점군·궤적"],
+          ["S3–S4 의미", "점군·영상 4,890장", "Patchwork++ · Mask2Former(Swin-L)", "3D 라벨·BEV 도로 득표"],
+          ["S5–S7 지도", "라벨·득표·정사영상", "형태학 연산·제약 경계 보정", "GPKG·Lanelet2·B2D map·CARLA"]],
+      A[0] + 0.6, A[1] + 3.0, A[2] - 1.2, colw=[1.2, 1.6, 2.6, 2.4], size=12.5)
+
+# ================================================================== 4. SLAM·정합 (B)
+s = S[3]; al = ST["slam"]["align"]; sl = ST["slam"]
+frame(s, "Ⅰ. HD Map 구축 ─ S1–S2 LiDAR-IMU SLAM과 좌표 정합", "HD Map 구축",
+      [f"GLIM LiDAR-IMU SLAM(GNSS 사전정보): {sl['frames']:,} 프레임, 서브맵 840개 → RTK 고정해 {al['n_pairs']:,} 쌍으로 SE(3) 정합",
+       f"정합 RMSE {al['rmse']:.3f} m (수평 {al['rmse_xy']:.3f}, 수직 {al['rmse_z']:.3f}), RTK 대비 지상 RMSE {sl['rmse']:.3f} m · 지하(RTK 끊김 > 3 s) {sl['underground_frac'] * 100:.0f} % 자동 분리"],
+      ["정합 궤적과 RTK 대비 오차", "Umeyama 정합: 최소제곱 닫힌 해"])
+image(s, FIG + "/fig2_slam_georef.png", *BL)
+text(s, *BR, [
+    ("문제", "h"), ("min_{R∈SO(3), t}  (1/n) Σᵢ ‖ yᵢ − (R xᵢ + t) ‖²", "m"),
+    ("① t 에 대한 미분 = 0", "b"), ("t* = μ_y − R μ_x   (중심 맞춤)", "m"),
+    ("② 중심화 x̃ᵢ = xᵢ − μ_x, ỹᵢ = yᵢ − μ_y 를 넣으면", "b"),
+    ("min ‖ỹ − R x̃‖²  ⇔  max_R tr(Rᵀ Σ_xy),   Σ_xy = (1/n) Σᵢ ỹᵢ x̃ᵢᵀ = U D Vᵀ", "m"),
+    ("③ Z = Uᵀ R V 는 직교 → tr(Rᵀ U D V ᵀ) = tr(D Zᵀ) ≤ Σ dᵢ (von Neumann)", "b"),
+    ("R* = U · diag(1, 1, det(U Vᵀ)) · Vᵀ    (반사 방지: det R = +1)", "m"),
+    ("등호는 Z = I(또는 마지막 축 부호만 반전)일 때 → 전역 최적해가 SVD 한 번으로 결정됨 □", "c"),
+], size=13.5)
+
+# ================================================================== 5. 라벨·분할 (B)
+s = S[4]
+frame(s, "Ⅰ. HD Map 구축 ─ S3 3D 자동 라벨, S4 RGB 의미 분할·BEV 투표", "HD Map 구축",
+      ["S3: Patchwork++ 지면 분리 → 반사강도·높이 규칙으로 5개 클래스 → 0.05 m voxel 다수결 (65.0 M voxel)",
+       "S4: Mask2Former(Mapillary Vistas) 4,890장 분할 → 0.2 m 지면 셀 투영, 가림 셀 제외 → 셀 719,822개 도로 득표율"],
+      ["3D 자동 라벨 규칙", "BEV 도로 투표"])
+image(s, FIG + "/fig4_labels.png", BL[0], BL[1], BL[2], 2.25)
+text(s, BL[0], BL[1] + 2.3, BL[2], 1.75, [
+    ("노면표시: I > median_k(I) + 3·MAD_k   (k = 2 m 거리 구간)", "m"),
+    ("높이 h = z − z_ground:  h < 0.5 저물체 · 0.5–3 물체 · > 3 m 구조물", "m"),
+    ("voxel 클래스  ĉ = argmax_c Σᵢ 1[cᵢ = c]   (누적 스캔 다수결)", "m"),
+    ("MAD 는 붕괴점 50 % 의 강건 척도 → 링 패턴·반사 잡음에 둔감", "c")], size=12.5)
+image(s, FIG + "/fig5_rgb_seg.png", BR[0], BR[1], BR[2], 2.25)
+text(s, BR[0], BR[1] + 2.3, BR[2], 1.75, [
+    ("셀 j 를 영상 k 에 투영: (u, v, d) = π(K_k T_k⁻¹ p_j)", "m"),
+    ("가림 제외: d > D_k(u, v) + ε 이면 표 무효 (높이 ≥ 0.5 m 물체로 깊이 버퍼 D_k)", "m"),
+    ("도로 득표율 r_j = N_road / (N_road + N_non-road)", "m"),
+    ("야간·우천에서 Cityscapes 모델은 도로를 거의 못 찾음 → Mapillary 모델 사용", "c")], size=12.5)
+
+# ================================================================== 6. 벡터·Lanelet2 (B)
+s = S[5]
+frame(s, "Ⅰ. HD Map 구축 ─ S5 주행 가능 영역, S6 Lanelet2 경계 보정", "HD Map 구축",
+      ["S5: LiDAR 연결성 13,453 m² → RGB 확인·2 m 폭 필터 6,619 m² → 주차 차로 복원 7,369 m² (v4)",
+       "S6: 연석 단차에만 경계를 맞추고 차로 폭 2.8–4.5 m 제약 → 60개 경계 중 3개 이동(중앙 0.41 m), 라우팅 불변"],
+      ["주행 가능 영역 정의", "제약 경계 보정"])
+image(s, FIG + "/fig6_drivable.png", BL[0], BL[1], 2.55, 2.4)
+text(s, BL[0] + 2.6, BL[1], BL[2] - 2.6, 4.0, [
+    ("D₀ = {지면 ∧ 경사 < 0.35 ∧ 궤적과 연결}", "m"),
+    ("D₁ = D₀ ∩ {r ≥ 0.45, n ≥ 3}", "m"),
+    ("D = D₁ ∘ B = (D₁ ⊖ B) ⊕ B", "m"), ("B: 지름 2 m 원판", "c"),
+    ("명제: 열림은 B 를 품지 못하는 부분(폭 < 2 m)을 지운다", "b"),
+    ("x ∈ D₁∘B ⇔ ∃ z: x ∈ B_z ⊆ D₁. 폭 < 2 m 통로의 점은 어떤 원판 B_z 에도 다 들어가지 못함 □", "c")], size=12.5)
+image(s, FIG + "/fig7_boundaries_lanelet.png", BR[0], BR[1], BR[2], 1.9)
+text(s, BR[0], BR[1] + 1.95, BR[2], 2.1, [
+    ("노드 i 이동량  δᵢ = median{ 법선 방향 연석까지 거리 }", "m"),
+    ("채택 조건: |δᵢ| ≤ 2.5 m,  지지율 ≥ 0.5,  w_lane ∈ [2.8, 4.5] m", "m"),
+    ("끝점(공유 노드) 고정, 양 끝으로 갈수록 δ → 0 (연결 보존)", "m"),
+    ("제약 없을 때 12개 차로 폭이 1.1–2.2 m 로 줄어드는 과보정 → 제약 후 폭 2.93–4.44 m", "c")], size=12.5)
+
+# ================================================================== 7. S7 활용 (A)
+s = S[6]; c13, c14 = CA["logs/drive13.csv"], CA["logs/drive14.csv"]
+frame(s, "Ⅰ. HD Map 구축 ─ S7 HiP-AD 지도 변환과 CARLA·Autoware 주행 검증", "HD Map 구축",
+      ["Bench2Drive 형식 지도(b2d_map_infos.pkl): 중심선 60, 실선 122, 점선 2, 연석 216, 노면표시 33",
+       f"보정 Lanelet2 → CARLA 국민대 월드 + Autoware 정·역방향 자율주행 모두 도착 ({c13['length_m']:.0f} m / {c14['length_m']:.0f} m, 차로 중심 편차 평균 {c13['lane_dev_mean']:.2f} m)"],
+      ["HiP-AD 입력 지도와 CARLA·Autoware 주행 궤적"])
+image(s, FIG + "/fig8_hipad_map.png", A[0], A[1], 4.6, 3.6)
+image(s, FIG + "/fig9_carla_drive.png", A[0] + 4.8, A[1], A[2] - 4.8, 3.6)
+table(s, [["경로", "결과", "거리", "평균 속도", "차로 편차 평균 / p95 / 최대", "계획 궤적 편차 p95"],
+          ["정방향 r5_fwd → r7a_bwd", "도착", f"{c13['length_m']:.0f} m", f"{c13['speed_mean']:.2f} m/s", f"{c13['lane_dev_mean']:.2f} / {c13['lane_dev_p95']:.2f} / {c13['lane_dev_max']:.2f} m", f"{c13['traj_dev_p95']:.2f} m"],
+          ["역방향 r7a_fwd → r5_bwd", "도착", f"{c14['length_m']:.0f} m", f"{c14['speed_mean']:.2f} m/s", f"{c14['lane_dev_mean']:.2f} / {c14['lane_dev_p95']:.2f} / {c14['lane_dev_max']:.2f} m", f"{c14['traj_dev_p95']:.2f} m"]],
+      A[0] + 0.3, A[1] + 3.75, A[2] - 0.6, colw=[2.2, 0.8, 0.9, 1.1, 2.4, 1.5], size=12.5)
+
+# ================================================================== 8. 높이 기준·노면 높이·층 분리 (B)
+s = S[7]
+frame(s, "Ⅱ. 3D 높이와 경사도 ─ 높이 기준, 노면 높이 추정, 지하 층 분리", "높이·경사도",
+      ["높이 기준: z = h_ellipsoid − 136.502 m (광장 원점 노면 = 0). 교내 도로·지하주차장·CARLA 3D 월드 모두 같은 기준",
+       f"지하주차장 층 바닥: B1 {GR['B1_floor']['floor_z']:.2f} m · B2 {GR['B2_floor']['floor_z']:.2f} m · B3 {GR['B3_floor']['floor_z']:.2f} m (층고 3.70 / 4.05 m)"],
+      ["궤적 아래 노면 높이 (강건 추정)", "GLIM 층 합침 보정: INS 수직속도 적분"])
+text(s, *BL, [
+    ("정의", "h"),
+    ("z_g(p) = median{ z_q : ‖q_xy − p_xy‖ ≤ 2 m,  z_p − 3 ≤ z_q ≤ z_p − 0.5 }", "m"),
+    ("p: 주행 궤적 점(라이다 높이),  q: 지면 후보 LiDAR 점", "c"),
+    ("성질 1 (L1 최적)", "b"), ("median = argmin_m Σ_q | z_q − m |", "m"),
+    ("성질 2 (붕괴점 50 %)", "b"),
+    ("이상점(차량 바닥·연석·잡음)이 표본의 절반 미만이면 추정값은 정상 점들의 [min, max] 범위를 벗어나지 않음 → 평균(붕괴점 0)보다 강건", "c"),
+    ("Lanelet2 노드 고도", "b"), ("ele(x, y) = z_g( argmin_p ‖p_xy − (x, y)‖ )   (최근접 궤적점)", "m"),
+    ("주행하지 않은 r4 고리: 2 m 만에 10 m 낙차(근거 없음) → 양 끝 실측 높이 사이 호 길이 비례 직선", "c")], size=13)
+text(s, *BR, [
+    ("문제", "h"), ("GLIM 전역 최적화가 모양이 같은 B1·B2 층을 같은 높이로 합침 (수직 관측 부족)", "c"),
+    ("보정: 경사로 구간 [t_a, t_b] 에서만 INS 높이 변화를 이식", "b"),
+    ("z_INS(t) = − ∫_{t₀}^{t} v_d(τ) dτ     (NED 하향 속도 v_d)", "m"),
+    ("Δ(t) = Δ(t_a) + [z_INS(t) − z_INS(t_a)] − [z_GLIM(t) − z_GLIM(t_a)]", "m"),
+    ("z(t) = z_GLIM(t) + Δ(t),   층 위에서는 Δ 일정(오프셋 유지)", "m"),
+    ("오차 한계", "b"),
+    ("|δz| ≤ ∫_{t_a}^{t_b} |δv_d| dτ ≤ b_v (t_b − t_a)  → 적분은 경사로 수십 초에만 쓰므로 표류가 누적되지 않음", "m"),
+    ("검증: v_d ≈ −v_wheel · sin θ_pitch 와 일치 확인 · 마지막 잔차는 층 구간에 선형 분배", "c")], size=13)
+
+# ================================================================== 9. 경사로 직선화·CARLA 높이 (B)
+s = S[8]
+frame(s, "Ⅱ. 3D 높이와 경사도 ─ 층간 경사로 재구성과 CARLA 3D 월드 높이", "높이·경사도",
+      ["bag 경사로 lanelet 7–14 m → 위층 접합 시 30–55 % 급경사 → 25 m 이상 묶어 일정 경사(11–15 %)로 재구성",
+       "CARLA: 도로 높이 = 중심선 z 의 5 m 3차 Hermite, 도로 밖 = 점군 DEM, 주차장 = lanelet 별 도로"],
+      ["명제: 일정 경사가 최대 경사를 최소화", "OpenDRIVE 높이 곡선과 지면 DEM"])
+text(s, *BL, [
+    ("명제", "h"),
+    ("z(0) = z₀, z(L) = z₁ 인 립시츠 높이 곡선 중  max_s |z′(s)|  의 최솟값은 |z₁ − z₀| / L 이고, 직선일 때만 달성된다.", "b"),
+    ("증명", "h"),
+    ("|z₁ − z₀| = | ∫₀ᴸ z′(s) ds | ≤ ∫₀ᴸ |z′(s)| ds ≤ L · max_s |z′(s)|", "m"),
+    ("등호 ⇔ |z′| 가 상수이고 부호가 일정 ⇔ z 는 직선 □", "m"),
+    ("적용", "h"),
+    ("층고 Δz ≈ 3.7 m:  L = 7 m → ≥ 53 %,   L = 25 m → 14.8 %", "m"),
+    ("→ 진입·진출 lanelet 과 이어지는 층 lanelet 을 L ≥ 25 m 로 묶어 직선 경사 (linear_ramps.py) — 시뮬레이터 급정지·충돌체 끼임 제거", "c")], size=13.5)
+text(s, *BR, [
+    ("도로 높이 (5 m 구간 k, u ∈ [0, 1])", "h"),
+    ("z(u) = h₀₀ z_k + h₁₀ Δs m_k + h₀₁ z_{k+1} + h₁₁ Δs m_{k+1}", "m"),
+    ("h₀₀ = 2u³ − 3u² + 1,  h₁₀ = u³ − 2u² + u,  h₀₁ = −2u³ + 3u²,  h₁₁ = u³ − u²", "m"),
+    ("z(1)=z_{k+1}, z′(1)=m_{k+1} 이 다음 구간 시작과 같음 → C¹ 연속 (경사 불연속 없음) □", "c"),
+    ("지면 DEM (1 m 칸)", "h"),
+    ("칸 최저점 → 3×3 중앙값 → 21 m 열림(건물·수목 제거) → 가우시안 σ = 3 m", "m"),
+    ("z_ground = (1 − w) (z_lane − 0.15) + w · z_DEM,   w = clip((d − 3) / 5, 0, 1)", "m"),
+    ("d: 가장 가까운 차선까지 거리. 중심선만으로 만든 높이장은 차선 사이를 삼각형으로 이어 없는 경사(최대 130 %)를 만들었음", "c")], size=13)
+
+# ================================================================== 10. 경사도 결과 (A)
+s = S[9]
+gt3 = lambda k: (GR[k]["hist"]["3-6"] + GR[k]["hist"]["6-10"] + GR[k]["hist"][">10"]) * 100
+frame(s, "Ⅱ. 3D 높이와 경사도 ─ 경사 정의, 오차 전파, 측정 결과", "높이·경사도",
+      [f"교내 도로 경사 중앙값 {GR['campus']['median']:.1f} %, 길이의 {gt3('campus'):.0f} % 가 3 % 초과, {GR['campus']['hist']['>10'] * 100:.0f} % 가 10 % 초과 (p90 {GR['campus']['p90']:.1f} %)",
+       "지하 통로는 거의 평탄(B1 0.7 %, B3 0.0 %), 층간 경사로 11–15 % · 문제 1 실험 지점: 평지 ±0.3 %, 오르막 +3.9 %, 내리막 −3.8 %"],
+      ["lanelet 중심선 경사 (10 m 창)"])
+image(s, FIG + "/fig14_grade.png", A[0], A[1], A[2], 2.35)
+rows = [["구간", "lanelet", "표본", "중앙값", "p90", "3 % 초과", "바닥 z"]]
+for k, nm in [("campus", "교내 도로"), ("B1_floor", "B1 통로"), ("B2_floor", "B2 통로"), ("B3_floor", "B3 통로"), ("B2_ramp", "B1↔B2 경사로"), ("B3_ramp", "B2↔B3 경사로")]:
+    r = GR[k]; rows.append([nm, r["n_ll"], f"{r['samples']:,}", f"{r['median']:.1f} %", f"{r['p90']:.1f} %", f"{gt3(k):.0f} %", f"{r['floor_z']:.2f} m" if "floor_z" in r else "–"])
+table(s, rows, A[0], A[1] + 2.45, 6.9, colw=[1.7, 0.9, 0.9, 0.9, 0.9, 1.0, 1.0], size=10.5, rowh=0.3)
+text(s, A[0] + 7.1, A[1] + 2.45, A[2] - 7.1, 2.3, [
+    ("g(s) = | z(s + L) − z(s) | / L,   L = 10 m", "m"),
+    ("오차 전파: σ_g = √2 · σ_z / L", "m"),
+    ("σ_z = 0.05 m → σ_g ≈ 0.7 %p  (L = 2 m 면 3.5 %p)", "m"),
+    ("L 을 키우면 잡음↓ 대신 짧은 급경사를 평균으로 뭉갬 → 차 길이 2배인 10 m 선택", "c"),
+    ("실험 지점: 50 m 직선 연쇄, (z_end − z_start)/50, |g|<1 % 평지, >2.5 % 경사", "c")], size=11, fill=PALE)
+
+# ================================================================== 11. 시나리오 (A)
+s = S[10]
+frame(s, "Ⅲ. 잔차 강화학습 ─ 캠퍼스 돌발 시나리오 8종과 판정", "강화학습",
+      ["캠퍼스 돌발 상황 8종을 CARLA(scenarios.py)와 경량 2D 환경(scenario_env.py, dt 0.1 s)에 같은 판정으로 정의",
+       "시나리오 지점 70 m, 순항 30–55 km/h 무작위, 발동 시 이미 정지거리 안이면 회피 불가로 분모 제외"],
+      ["시나리오 구성과 성공 판정"])
+table(s, [["시나리오", "구성", "성공 판정"],
+          ["가림 보행자", "갓길 주차 차량(4.7 m) 바로 뒤 보행자 1.6–2.8 m/s, TTC 1.5–3.0 s 에 발동", "충돌 없음 ∧ (TTC ≥ 1 s ∨ 정지 간격 ≥ 1 m)"],
+          ["가림 자전거", "주차 차량 뒤 자전거 75° 방향 4–5 m/s", "〃"],
+          ["킥보드 끼어들기", "갓길 킥보드 30° 방향 5–7 m/s 로 끼어든 뒤 차로 추종", "〃"],
+          ["보행자 튀어나옴", "가림 없이 보행자 1.8–2.8 m/s", "〃"],
+          ["오토바이 횡단", "오토바이 4.5–6 m/s 로 차로 횡단", "〃"],
+          ["공사 구간", "오른쪽 차로 절반 콘 6개 + 대향차 3대(간격 40–160 m, 7–11 m/s, 양보·갓길 비킴)", "충돌 없음, 콘 이격 ≥ 0.5 m, 60 s 안 통과"],
+          ["차로 폐쇄", "오른쪽 차로 전부 폐쇄(콘 13 + 바리케이드) + 작업자 + 대향차 3대", "위 + 작업자 이격 ≥ 1.5 m"],
+          ["주차 차량 통과", "주차 차량만 있음 (‘주차 차량 = 무조건 감속’ 지름길 차단)", "기준 주행시간 × 1.5 안"]],
+      A[0], A[1] + 0.05, A[2], colw=[1.4, 5.6, 3.6], size=11, rowh=0.36)
+text(s, A[0], A[1] + 3.45, A[2], 1.2, [
+    ("TTC_t = g_t / (v_ego − v_obj·cos ψ_obj)  (접근 중일 때만),   g_t: 두 OBB 사이 최소 거리", "m"),
+    ("기본 제어기(HiP-AD + PID 대역): 감지 지연 0.3 s, 감지 거리 보행자·자전거 35 m · 차량 45 m · 콘 10 m, 가림 물체 뒤 안 보임, 공사 구간 회피 안 함", "c")], size=11.5, fill=PALE)
+
+# ================================================================== 12. 잔차 MDP + PPO (B)
+s = S[11]
+frame(s, "Ⅲ. 잔차 강화학습 ─ 문제 정의와 PPO", "강화학습",
+      ["PID 기본 제어기 위에 정책이 (목표 차로 오프셋, 조향 보정, 가감속 보정)을 더하는 잔차 구조: a = 0 이면 기본 제어기 그대로",
+       "SAC·PPO·α-RPO 비교 (시드 5): 성공률 동일(53.4 %, p = 0.99), 충돌률 PPO 2.3 % vs SAC 5.8 % (p = 0.01) → PPO 채택"],
+      ["잔차 MDP", "PPO 목적함수와 설정"])
+text(s, *BL, [
+    ("차량 (운동학 자전거, 축거 2.84 m, dt = 0.1 s)", "h"),
+    ("ẋ = v cos ψ,  ẏ = v sin ψ,  ψ̇ = v tan δ / L_wb,  v̇ = a", "m"),
+    ("행동 a ∈ [−1, 1]³ → 제어", "h"),
+    ("y_ref ← y_ref + clip(3.5·max(a₀, 0) − y_ref, ±0.15)", "m"),
+    ("u = u_base(s; y_ref) + diag(0.25 rad, 4 m/s²)·(a₁, a₂)", "m"),
+    ("관측 68 (+4 occl, +5 post)", "h"),
+    ("ego 8 (속도·횡위치·방위·기본 제어·오프셋·이전 행동) + 가까운 물체 6 × 10 (상대 위치·속도·크기·종류·가림 여부)", "c"),
+    ("보상 (v6)", "h"),
+    ("r = 0.1 Δx − 0.02 − 0.5(1.5 − TTC)²·dt·1[TTC<1.5] − 0.05‖a‖² − 0.02·1[대향 차로] − 100·1[충돌] − 50·1[이탈] + 20·1[성공] − 30·1[시간 초과]", "m")], size=12.5)
+text(s, *BR, [
+    ("클리핑 대리 목적", "h"),
+    ("L(θ) = E_t[ min( ρ_t Â_t,  clip(ρ_t, 1 − ε, 1 + ε) Â_t ) ],   ρ_t = π_θ(a_t|s_t) / π_old(a_t|s_t)", "m"),
+    ("GAE", "h"),
+    ("δ_t = r_t + γ V(s_{t+1}) − V(s_t),    Â_t = Σ_{l≥0} (γλ)^l δ_{t+l}", "m"),
+    ("잔차 구조의 성질", "h"),
+    ("π(a|s) 평균이 0 에서 시작 → 초기 정책 ≈ 기본 제어기: J(π₀) ≈ J(u_base). 정책은 기본 제어기를 고치는 방향만 배움 (탐색 중 대형 사고 감소)", "c"),
+    ("설정", "h"),
+    ("SB3 2.3.2 · MLP π/V [256, 256] · 병렬 환경 8 · n_steps 1024 · batch 256 · epoch 10 · γ 0.99 · λ_GAE 0.95 · ε 0.2 · lr 3e-4 · 1.5 M step · 평가: 시나리오당 50 에피소드 × 8 × 시드 3–5, Welch t-검정", "c")], size=13)
+
+# ================================================================== 13. Lagrangian + RSS (B)
+s = S[12]
+frame(s, "Ⅲ. 잔차 강화학습 ─ 위험 제약: PPO-Lagrangian 과 RSS 대향차 cost", "강화학습",
+      ["lag: 위험 cost 를 예산 안에 묶는 제약 최적화 → 가림 보행자 29 → 85 %, 튀어나옴 34 → 89 % 로 크게 개선",
+       "그러나 공사·차로 폐쇄 0 % (대향차와의 교행 자체가 cost 를 만들어, 예산을 지키는 유일한 방법이 ‘서 있기’가 됨)"],
+      ["제약 MDP 와 쌍대 상승", "RSS 반대 방향 안전거리 유도"])
+text(s, *BL, [
+    ("문제", "h"), ("max_π J_R(π)   s.t.   J_C(π) = E[Σ_t c_t] ≤ d,    d = 2", "m"),
+    ("c_t = 1[TTC_t < 1.5 s] + 5·1[충돌_t]", "m"),
+    ("라그랑주 쌍대", "h"), ("L(π, λ) = J_R(π) − λ (J_C(π) − d),   min_{λ≥0} max_π L", "m"),
+    ("∂L/∂λ = −(J_C − d)  →  사영 경사 하강", "m"),
+    ("λ ← clip( λ + η (Ĵ_C − d), 0, λ_max ),   η = 0.05, λ_max = 5", "m"),
+    ("정책 단계는 보상 r_t − λ c_t 로 PPO 한 번 = max_π L(π, λ)", "c"),
+    ("해석: Ĵ_C > d 이면 λ 증가 → 위험 행동의 대가 증가. 실현 가능한 π 가 없으면 λ 는 λ_max 에 붙고 정책은 cost 0 인 ‘정지’로 수렴", "c")], size=13)
+text(s, *BR, [
+    ("가정", "h"), ("반응 시간 ρ 동안 등속, 이후 각자 최대 감속 a_b 로 정지 (서로 마주 봄)", "c"),
+    ("각 차의 정지까지 이동 거리", "h"), ("sᵢ = vᵢ ρ + vᵢ² / (2 a_b),   i ∈ {ego, 대향}", "m"),
+    ("명제", "h"),
+    ("종방향 틈 g ≥ d_min = s_ego + s_opp 이면 두 차가 모두 정지할 때까지 만나지 않는다", "b"),
+    ("증명: 두 차는 서로를 향해 움직이므로 정지까지 가까워지는 총 거리는 s_ego + s_opp. g 가 이보다 크면 정지 후에도 틈 > 0 □", "c"),
+    ("구현 (ρ = 0.5 s, a_b = 4 m/s²)", "h"),
+    ("위반 ⇔ g < 0.5v_e + v_e²/8 + 0.5v_o + v_o²/8   ∧   횡 틈 < 0.3 m", "m"),
+    ("횡 조건이 없으면 멈춰서 비켜 준 대향차 옆을 지나는 정상 교행까지 위반으로 셈", "c")], size=13)
+
+# ================================================================== 14. rlag (B)
+s = S[13]; rl = SC["rl"]
+mu = lambda v, k="sr": sum(rl[v][k]) / len(rl[v][k]) * 100
+frame(s, "Ⅲ. 잔차 강화학습 ─ 제안: 기준 운전 정규화 예산 (rlag) 과 절제 실험", "강화학습",
+      [f"rlag = lag + RSS 대향차 cost + 공사·폐쇄 cost × 0.1 → occl 결합 {mu('ppo+occl+rlag'):.1f} % (PPO {mu('ppo'):.1f} %, p = {rl['ppo+occl+rlag']['p']:.3f})",
+       f"충돌률 {mu('ppo', 'coll'):.1f} → {mu('ppo+occl+rlag', 'coll'):.1f} % · 시나리오별 λ_k(klag)는 λ 가 0 ↔ 5 진동 ({mu('ppo+klag'):.1f} %)"],
+      ["명제: 정규화 예산의 실현 가능성", "변형별 성공률 (평균 ± 표준편차, 점: 충돌률)"])
+text(s, *BL, [
+    ("관찰", "h"),
+    ("폐쇄를 100 % 통과하는 손으로 짠 기준 운전 π_ref 도 cost ≈ 36 (TTC) / 23 (RSS) ≫ d = 2 → 원래 제약은 실현 불가", "c"),
+    ("정규화", "h"), ("c′_t = α_k c_t,   α_k = d / C_k^ref   (C_k^ref > d 인 시나리오 k)", "m"),
+    ("명제", "h"),
+    ("시나리오 분포 p_k 에서  J′_C(π_ref) = Σ_k p_k α_k C_k^ref ≤ d  → π_ref 는 정규화 제약을 만족, 실현 가능 집합이 비지 않는다", "b"),
+    ("증명: α_k C_k^ref = d (정규화 시나리오), 나머지는 C_k^ref ≤ d → 가중 평균 ≤ d □", "c"),
+    ("의미: 실현 가능한 정책이 있으므로 쌍대 변수 λ 가 λ_max 로 발산하지 않고, ‘정지’ 이외의 해가 남는다. 단일 λ 를 공유해 klag 의 진동도 피함", "c")], size=13)
+image(s, FIG + "/fig10_rl_ablation.png", *BR)
+
+# ================================================================== 15. 진단 → post (B)
+s = S[14]; pp = rl.get("ppo+occl+post+rlag")
+frame(s, "Ⅲ. 잔차 강화학습 ─ 실패 원인 진단과 진입 이후 보강 (post)", "강화학습",
+      ["다봉성 진단: 강제 진입은 충돌만 증가(최대 35 %), 강제 대기는 이득 없음 → Diffusion 정책은 직접 해법 아님",
+       "실패 분해: 공사·폐쇄 실패의 80–96 % = 60 s 시간 초과, 대향차와 ego 가 모두 서는 교착 (틈은 존재)"],
+      ["통과 폭 관측 (Minkowski 팽창)", "교착 벌점의 효과 (기대 수익 비교)"])
+text(s, *BL, [
+    ("정의 (앞 25 m, 대향차는 3 s 뒤 위치까지 포함)", "h"),
+    ("F = [y_min, y_max] \\ ⋃ᵢ [ yᵢ − wᵢ/2 − m,  yᵢ + wᵢ/2 + m ],   m = W_ego/2 + 0.3", "m"),
+    ("관측: F 의 가장 넓은 구간 [y_lo, y_hi] 의 경계·폭, 대향차 양보 정지 여부, 콘 끝까지 거리", "c"),
+    ("보조정리", "h"), ("ego 중심 y ∈ F  ⇒  모든 물체 i 와 횡 틈 ≥ 0.3 m", "b"),
+    ("증명: y ∉ [yᵢ − wᵢ/2 − m, yᵢ + wᵢ/2 + m] ⇒ |y − yᵢ| > wᵢ/2 + W/2 + 0.3 ⇒ 두 상자의 횡 간격 > 0.3 m □", "c"),
+    ("교착 상태의 실제 F", "h"), ("공사 [1.33, 3.52] m,   폐쇄 [2.88, 3.52] m   (ego 는 3.9 m 에 서 있었음)", "m")], size=13)
+rows_post = None
+if pp:
+    rows_post = [["시드", "s0", "s1", "s2", "s3", "s4"], ["8종 평균 성공 %"] + [f"{x * 100:.1f}" for x in pp["sr"]], ["충돌 %"] + [f"{x * 100:.1f}" for x in pp["coll"]]]
+text(s, BR[0], BR[1], BR[2], 2.75, [
+    ("벌점: 공사·폐쇄에서 v < 0.5 m/s 이고 F ≠ ∅ 이면 −0.1 / step", "m"),
+    ("통과 시도 수익 ≈ (1 − p)·R_s − 100 p,  R_s ≈ 20 + 0.1·45 = 24.5 (p: 충돌 확률)", "m"),
+    ("끝까지 대기 수익:  전 −0.02·600 − 30 = −42  →  후 −0.12·600 − 30 = −102", "m"),
+    ("통과가 유리한 조건:  전 p < 0.53  →  후 p < 1.0 (항상)", "m"),
+    ("즉 벌점은 ‘대기’를 지배 전략에서 끌어내린다. 단, 통과 시 충돌 회피는 정책이 따로 배워야 함", "c")], size=13)
+if rows_post: table(s, rows_post, BR[0] + 0.1, BR[1] + 2.85, BR[2] - 0.2, colw=[1.8, 1, 1, 1, 1, 1], size=10.5, rowh=0.36)
+
+# ================================================================== 16. 시나리오별 결과 (A)
+s = S[15]
+KN = [("ped_occluded", "가림 보행자"), ("bike_occluded", "가림 자전거"), ("scooter_cutin", "킥보드 끼어들기"), ("ped_dart", "보행자 튀어나옴"),
+      ("moto_cross", "오토바이 횡단"), ("construction", "공사 구간"), ("construction_closure", "차로 폐쇄"), ("parked_clear", "주차 차량 통과")]
+VS = [v for v in ["base", "sac", "ppo", "ppo+lag", "ppo+occl", "ppo+rlag", "ppo+occl+rlag", "ppo+occl+post+rlag"] if v in rl]
+lab = {"base": "PID", "sac": "SAC", "ppo": "PPO", "ppo+lag": "+lag", "ppo+occl": "+occl", "ppo+rlag": "+rlag", "ppo+occl+rlag": "+occl+rlag", "ppo+occl+post+rlag": "+post"}
+rows = [["시나리오 (성공률 %)"] + [f"{lab[v]} ({rl[v]['n']})" for v in VS]]
+for k, kn in KN: rows.append([kn] + [f"{rl[v]['kind'][k] * 100:.0f}" for v in VS])
+rows.append(["평균 성공률"] + [f"{mu(v):.1f}" for v in VS]); rows.append(["충돌률"] + [f"{mu(v, 'coll'):.1f}" for v in VS])
+frame(s, "Ⅲ. 잔차 강화학습 ─ 시나리오별 성과 (경량 환경, 시드 평균)", "강화학습",
+      [f"제안 occl+rlag: 평균 {mu('ppo+occl+rlag'):.1f} %, 가림 보행자 29 → 79 %, 튀어나옴 34 → 85 %, 오토바이 75 → 93 % · 남은 약점은 공사·폐쇄",
+       f"+post: 시드 3/5 가 교착을 풀어 공사 42–48 %, 평균 71–76 % (최고) · 2/5 는 교착 잔존 → 평균 {mu('ppo+occl+post+rlag'):.1f} ± 9.6 %, 시드 안정화가 과제" if pp else ""],
+      ["변형 × 시나리오 성공률 (괄호: 시드 수)"])
+table(s, rows, A[0], A[1] + 0.05, A[2], colw=[1.9] + [1.0] * len(VS), size=11, rowh=0.38, hl_col=VS.index("ppo+occl+rlag") + 1)
+text(s, A[0], A[1] + 4.3, A[2], 0.45, [("평가: 시나리오당 고정 시드 50 에피소드, 결정적 정책. 음영 열 = 제안(occl+rlag). lag 계열은 돌발 대응을 크게 올리지만 공사·폐쇄를 포기하는 경향", "c")], size=12.5)
+
+# ================================================================== 17. CARLA 폐루프 (A)
+s = S[16]; CR = SC.get("carla", {})
+frame(s, "Ⅳ. CARLA 검증 ─ 잔차 정책의 국민대 3D 월드 폐루프 이식", "CARLA 검증",
+      ["ego = CARLA 물리 차량(링컨 MKZ), 캠퍼스 경로 3곳(150 m, 경사 −1.7 / +3.8 / +3.2 %) × 8종 × 5회",
+       "관측 = 경로 Frenet 좌표로 학습 형식 그대로 · 물체 거동은 학습 환경을 CARLA 액터로 투영 · 인지는 참값"],
+      ["sim2sim 이식 방법과 결과"])
+text(s, A[0], A[1], 4.6, 4.7, [
+    ("Frenet 변환", "h"),
+    ("s = 경로 호 길이 투영,  d = (p − c(s))·n_left,  ψ = −(yaw − θ(s))", "m"),
+    ("CARLA 는 왼손 좌표 (y 오른쪽) → n_left = (sin θ, −cos θ), 조향 부호 반전", "c"),
+    ("조향 (곡률 피드포워드 + 측정 이득 역보정)", "h"),
+    ("tan δ = tan δ_F + L·κ(s),   steer = −δ / (δ_max · g(v)),   g(v) ≈ 0.93 − 0.01 v", "m"),
+    ("2D 도로는 직선 → Frenet 조향만 넣으면 곡선에서 바깥으로 밀림. g(v): 실측 δ_eff/δ_cmd 0.73–0.91", "c"),
+    ("종방향 (속도 추종 이상화)", "h"),
+    ("v ← v + a·dt  를 진행 방향 속도로 직접 지정", "m"),
+    ("실측: brake 0.1 에서 이미 9–13 m/s² 포화, 저단 엔진 브레이크 −5 m/s² → 페달 대응표로는 작은 감속이 급정지 (첫 평가의 60 s 정지 원인)", "c")], size=12.5)
+if CR:
+    fams = [f for f in ["base", "ppo", "ppo+occl+rlag", "ppo+occl+post+rlag"] if f in CR]
+    rows = [["시나리오 (성공률 %)"] + [f"{lab[f]} ({CR[f]['seeds']})" for f in fams]]
+    for k, kn in KN: rows.append([kn] + [f"{CR[f]['kind'].get(k, float('nan')) * 100:.0f}" for f in fams])
+    rows.append(["평균 성공률"] + [f"{CR[f]['sr'] * 100:.1f}" for f in fams]); rows.append(["충돌률"] + [f"{CR[f]['coll'] * 100:.1f}" for f in fams])
+    table(s, rows, A[0] + 4.8, A[1], A[2] - 4.8, colw=[1.9] + [1.2] * len(fams), size=11, rowh=0.38, hl_col=(fams.index("ppo+occl+rlag") + 1) if "ppo+occl+rlag" in fams else None)
+    text(s, A[0] + 4.8, A[1] + 4.35, A[2] - 4.8, 0.4, [("정책 시드당 120 에피소드 · post 는 경량 환경 상위 3 시드(s1, s2, s4)", "c")], size=12.5)
+
+# ================================================================== 18. 결론 (B)
+s = S[17]
+frame(s, "Ⅳ. 결론 ─ 기여와 남은 과제", "결론",
+      ["bag 1개 + 정사영상 → 정합·라벨·벡터·Lanelet2·B2D 지도·CARLA 3D 월드(지하 3층 포함)까지 수작업 라벨 없이 자동 구축",
+       f"지도 위 돌발 시나리오 8종에서 잔차 PPO + 가림 인지 + 정규화 예산 제약(rlag): 성공률 {mu('ppo'):.1f} → {mu('ppo+occl+rlag'):.1f} %, 충돌 {mu('ppo', 'coll'):.1f} → {mu('ppo+occl+rlag', 'coll'):.1f} %"],
+      ["기여", "한계와 다음 단계"])
+text(s, *BL, [
+    ("① 자동 HD Map 파이프라인", "h"), ("정합 RMSE 0.14 m, 제약 경계 보정(차로 폭 2.93–4.44 m), 라우팅 보존", "c"),
+    ("② 3D 높이·경사 모델", "h"), ("강건 노면 높이 + INS 층 분리 + 최소-최대 경사 경사로 + C¹ 도로 높이 → 교내 경사 중앙값 2.2 %, 층간 11–15 %", "c"),
+    ("③ 실현 가능한 위험 제약", "h"), ("RSS 대향차 cost + 기준 운전 정규화 예산: 제약이 실현 가능함을 보이고(명제), 단일 λ 로 안정 학습", "c"),
+    ("④ 실패 진단 → 교착 해소", "h"), ("다봉성 아님을 반사실 분기로 보이고, 통과 폭 관측·교착 벌점으로 공사 구간 성공 최대 48 %", "c")], size=13.5)
+text(s, *BR, [
+    ("한계", "h"),
+    ("• 강화학습은 경량 2D 환경 학습 + CARLA 참값 인지 이식까지. HiP-AD 검출 지연·누락은 아직 폐루프에 없음", "c"),
+    ("• 차로 폐쇄는 여전히 낮음(≤ 26 %), post 는 시드 의존", "c"),
+    ("• 녹화가 야간·우천이라 노면표시·프레임 GT 보류", "c"),
+    ("다음 단계", "h"),
+    ("• 교착 벌점 크기 조절 + 기준 운전 시연으로 초기화(BC → PPO), 검증 시나리오로 시드 선택", "c"),
+    ("• CARLA 에서 HiP-AD 검출을 관측으로 넣은 폐루프 평가", "c"),
+    ("• 졸업 논문 E2E 모델을 기본 제어기 자리에 넣어 같은 잔차 학습", "c"),
+    ("• 주간 bag 으로 노면표시·프레임 GT 생성", "c")], size=13.5)
+
+# ================================================================== 19–20 Q&A, 감사: 양식 그대로
+out = os.path.join(R, "kookmin_hdmap_rl_presentation.pptx"); prs.save(out); print("saved", out, len(prs.slides), "slides")
