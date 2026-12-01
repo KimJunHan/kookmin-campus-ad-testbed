@@ -11,7 +11,7 @@
   (sv 컨테이너, CARLA 2100 에 Kookmin_carla_3d 가 올라간 상태: python3 scripts/load_kookmin_world.py)
   python3 rl/carla_rl_eval.py --policies base,ppo_s0,ppo+occl+rlag_s0 --eps 3 --out logs/carla_rl
 """
-import argparse, csv, math, os, sys, time
+import argparse, csv, json, math, os, sys, time
 import numpy as np
 import carla
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -22,6 +22,8 @@ ap.add_argument("--host", default="localhost"); ap.add_argument("--port", type=i
 ap.add_argument("--policies", default="base,ppo_s0,ppo+occl+rlag_s0"); ap.add_argument("--runs", default="runs_v6")
 ap.add_argument("--kinds", default=",".join(KINDS_V3)); ap.add_argument("--eps", type=int, default=3); ap.add_argument("--sites", type=int, default=4)
 ap.add_argument("--out", default="/workspace/sv/logs/carla_rl"); ap.add_argument("--seed0", type=int, default=20000); ap.add_argument("--trace", action="store_true")
+ap.add_argument("--video", default="", help="에피소드별 추적 카메라 프레임(jpg)+meta 저장 폴더 (발표 영상용)")
+ap.add_argument("--site_only", type=int, default=-1); ap.add_argument("--seeds", default="", help="쉼표 구분 시드 (지정 시 eps 대신)")
 a = ap.parse_args(); os.makedirs(a.out, exist_ok=True)
 ROUTE_LEN = 150.0
 
@@ -101,7 +103,7 @@ BP = {"ped": "walker.pedestrian.0001", "worker": "walker.pedestrian.0030", "bike
       "barrier": "static.prop.streetbarrier"}
 POOL_N = {"ped": 1, "worker": 1, "bike": 1, "scooter": 1, "moto": 1, "parked": 1, "oncoming": 3, "cone": 14, "barrier": 1}
 DZ = {"ped": 0.95, "worker": 0.95}
-pool = {}; park = []; ego = colsens = None
+pool = {}; park = []; ego = colsens = cam = None; VQ = []
 
 
 def place_objects(env, route, used):
@@ -145,6 +147,9 @@ def run_episode(model, kw, route, kind, seed):
     fwd = tf.get_forward_vector(); v0 = env.v_cruise
     for _ in range(3):                  # 학습 환경처럼 순항 속도로 시작 (앞서 건 brake=1 을 풀지 않으면 v 가 0.7 v0 로 떨어진 채 시작함)
         ego.apply_control(carla.VehicleControl(throttle=0.0, brake=0.0)); ego.set_target_velocity(carla.Vector3D(fwd.x * v0, fwd.y * v0, fwd.z * v0)); world.tick()
+    VQ.clear(); vdir = None; vmeta = []
+    if a.video:
+        vdir = os.path.join(a.video, f"{PNAME}_{kind}_{seed}"); os.makedirs(vdir, exist_ok=True)
     lon = Long(v0); col0 = col_n[0]; done = False; err = []; s_hint = 0.0; term = trunc = False; steps = 0
     while not done:
         T = ego.get_transform(); vel = ego.get_velocity(); v = math.hypot(vel.x, vel.y)
@@ -164,9 +169,21 @@ def run_episode(model, kw, route, kind, seed):
         ego.apply_control(carla.VehicleControl(throttle=0.0, brake=0.0, steer=float(np.clip(-math.atan(math.tan(st) + WB * route.kappa(s)) / (MAXST * float(np.clip(0.93 - 0.01 * v, 0.7, 1.0))), -1, 1))))
         # 조향 이득 역보정: rl/carla_steer_sysid.py 측정 δ_eff/δ_cmd ≈ 0.93 − 0.01 v (소각 기준, 4–12 m/s)
         # env 조향 + = 왼쪽, CARLA + = 오른쪽. env 도로는 직선이므로 Frenet 조향 δ_F 에 경로 곡률 피드포워드: tan δ = tan δ_F + L·κ(s)
-        used = set(); place_objects(env, route, used); world.tick()
+        used = set(); place_objects(env, route, used); fr = world.tick()
+        if vdir:
+            img = None; t_w = time.time()
+            while img is None and time.time() - t_w < 3.0:      # 렌더 프레임이 tick 뒤에 늦게 도착 → 같은 frame 이 올 때까지 대기
+                if not VQ: time.sleep(0.005); continue
+                im = VQ.pop(0)
+                if im.frame == fr: img = im
+            if img is not None:
+                arr = np.frombuffer(img.raw_data, np.uint8).reshape(img.height, img.width, 4)[:, :, :3]
+                cv2.imwrite(os.path.join(vdir, f"{steps:05d}.jpg"), arr, [cv2.IMWRITE_JPEG_QUALITY, 92])
+                vmeta.append(dict(i=steps, t=round(env.t, 2), s=round(s, 2), d=round(d, 2), v=round(v, 2), col=int(col_n[0] > col0), envcol=int(env.collided)))
     succ = bool(env._success() and env.x > env.goal_x) if term else False
     if a.trace: print("  ep", kind, seed, "succ", succ, "t", round(env.t, 1), "s", round(env.x, 1), "d", round(env.y, 2), "carla col with", sorted(set(col_who[-50:])) if col_n[0] > col0 else "-", flush=True); col_who.clear()
+    if vdir:
+        json.dump(dict(policy=PNAME, kind=kind, seed=seed, success=int(succ), collided=int(env.collided), carla_col=int(col_n[0] > col0), t=round(env.t, 1), frames=vmeta), open(os.path.join(vdir, "meta.json"), "w"))
     return dict(kind=kind, seed=seed, success=int(succ), collided=int(env.collided), carla_col=int(col_n[0] > col0), time=round(env.t, 1),
                 min_ttc=round(min(env.min_ttc, 99), 2), avoidable=int(env.avoidable), pred_err_mean=round(float(np.mean(err)) if err else 0, 3),
                 pred_err_max=round(float(np.max(err)) if err else 0, 3), cost=round(env.cost, 2))
@@ -187,17 +204,24 @@ try:
     def _on_col(e):
         col_n[0] += 1; col_who.append(e.other_actor.type_id if e.other_actor is not None else "?")
     colsens.listen(_on_col)
+    pass
+    if a.video:
+        import cv2, json
+        cb = bl.find("sensor.camera.rgb"); cb.set_attribute("image_size_x", "1280"); cb.set_attribute("image_size_y", "720"); cb.set_attribute("fov", "80")
+        cam = world.spawn_actor(cb, carla.Transform(carla.Location(x=-8.5, z=4.2), carla.Rotation(pitch=-17)), attach_to=ego)   # 추적 카메라 (뒤 8.5 m, 위 4.2 m)
+        cam.listen(VQ.append)
     world.tick()
     MAXST = math.radians(max(w.max_steer_angle for w in ego.get_physics_control().wheels))
     print(f"pool {sum(len(v) for v in pool.values())} actors, ego max steer {math.degrees(MAXST):.0f}°", flush=True)
     sites = [Route(c) for c in find_sites(a.sites)]
     print("sites:", [(round(r.P[0, 0]), round(r.P[0, 1]), f"폭 {r.width:.1f} m", f"경사 {r.grade * 100:+.1f} %", f"방위 변화 {math.degrees(r.yaw[-1] - r.yaw[0]):+.0f}°") for r in sites], flush=True)
     for pname in a.policies.split(","):
-        model, kw = load_policy(pname); f = open(os.path.join(a.out, f"{pname}.csv"), "w", newline=""); w = None; t0 = time.time()
+        PNAME = pname; model, kw = load_policy(pname); f = open(os.path.join(a.out, f"{pname}.csv"), "w", newline=""); w = None; t0 = time.time()
         for si, route in enumerate(sites):
+            if a.site_only >= 0 and si != a.site_only: continue
             for kind in a.kinds.split(","):
-                for ep in range(a.eps):
-                    row = dict(policy=pname, site=si, grade=round(route.grade * 100, 1), **run_episode(model, kw, route, kind, a.seed0 + 100 * si + ep))
+                for sd in ([int(x) for x in a.seeds.split(",")] if a.seeds else [a.seed0 + 100 * si + ep for ep in range(a.eps)]):
+                    row = dict(policy=pname, site=si, grade=round(route.grade * 100, 1), **run_episode(model, kw, route, kind, sd))
                     if w is None: w = csv.DictWriter(f, fieldnames=list(row)); w.writeheader()
                     w.writerow(row); f.flush()
             if a.trace: break
@@ -207,6 +231,7 @@ finally:
     world.apply_settings(orig)          # 비동기로 돌린 뒤 정리 (동기 모드에서 destroy 하지 않음)
     time.sleep(0.5)
     if colsens is not None: colsens.stop()
-    for x in [colsens, ego] + [p for v in pool.values() for p in v]:
+    if cam is not None: cam.stop()
+    for x in [cam, colsens, ego] + [p for v in pool.values() for p in v]:
         try: x is not None and x.destroy()
         except Exception: pass

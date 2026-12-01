@@ -334,45 +334,72 @@
   "base": {
    "n": 120,
    "seeds": 1,
-   "sr": 0.4666666666666667,
-   "coll": 0.20833333333333334,
-   "pred_err": 0.020141666666666665,
+   "sr": 0.4583333333333333,
+   "coll": 0.3333333333333333,
+   "pred_err": 0.010916666666666667,
    "kind": {
-    "ped_occluded": 0.3333333333333333,
+    "ped_occluded": 0.4666666666666667,
     "bike_occluded": 0.4,
     "scooter_cutin": 1.0,
     "ped_dart": 0.26666666666666666,
     "moto_cross": 0.7333333333333333,
     "construction": 0.0,
     "construction_closure": 0.0,
-    "parked_clear": 1.0
+    "parked_clear": 0.8
    },
    "kcoll": {
-    "ped_occluded": 0.0,
-    "bike_occluded": 0.06666666666666667,
+    "ped_occluded": 0.2,
+    "bike_occluded": 0.26666666666666666,
     "scooter_cutin": 0.0,
     "ped_dart": 0.0,
     "moto_cross": 0.0,
     "construction": 1.0,
-    "construction_closure": 0.6,
+    "construction_closure": 1.0,
+    "parked_clear": 0.2
+   }
+  },
+  "ppo+occl+post+rlag": {
+   "n": 360,
+   "seeds": 3,
+   "sr": 0.49444444444444446,
+   "coll": 0.022222222222222223,
+   "pred_err": 0.023552777777777777,
+   "kind": {
+    "ped_occluded": 0.5111111111111111,
+    "bike_occluded": 0.7111111111111111,
+    "scooter_cutin": 0.5333333333333333,
+    "ped_dart": 0.4888888888888889,
+    "moto_cross": 0.6444444444444445,
+    "construction": 0.24444444444444444,
+    "construction_closure": 0.08888888888888889,
+    "parked_clear": 0.7333333333333333
+   },
+   "kcoll": {
+    "ped_occluded": 0.022222222222222223,
+    "bike_occluded": 0.022222222222222223,
+    "scooter_cutin": 0.0,
+    "ped_dart": 0.022222222222222223,
+    "moto_cross": 0.0,
+    "construction": 0.08888888888888889,
+    "construction_closure": 0.022222222222222223,
     "parked_clear": 0.0
    }
   },
   "ppo+occl+rlag": {
-   "n": 62,
-   "seeds": 1,
-   "sr": 0.3064516129032258,
-   "coll": 0.0,
-   "pred_err": 0.010935483870967742,
+   "n": 360,
+   "seeds": 3,
+   "sr": 0.35555555555555557,
+   "coll": 0.005555555555555556,
+   "pred_err": 0.011958333333333333,
    "kind": {
-    "ped_occluded": 0.5,
-    "bike_occluded": 0.5,
-    "scooter_cutin": 0.2,
-    "ped_dart": 0.1,
-    "moto_cross": 0.14285714285714285,
-    "construction": 0.0,
+    "ped_occluded": 0.4888888888888889,
+    "bike_occluded": 0.24444444444444444,
+    "scooter_cutin": 0.4666666666666667,
+    "ped_dart": 0.35555555555555557,
+    "moto_cross": 0.4444444444444444,
+    "construction": 0.022222222222222223,
     "construction_closure": 0.0,
-    "parked_clear": 1.0
+    "parked_clear": 0.8222222222222222
    },
    "kcoll": {
     "ped_occluded": 0.0,
@@ -380,7 +407,7 @@
     "scooter_cutin": 0.0,
     "ped_dart": 0.0,
     "moto_cross": 0.0,
-    "construction": 0.0,
+    "construction": 0.044444444444444446,
     "construction_closure": 0.0,
     "parked_clear": 0.0
    }
@@ -388,27 +415,27 @@
   "ppo": {
    "n": 360,
    "seeds": 3,
-   "sr": 0.39444444444444443,
-   "coll": 0.03888888888888889,
-   "pred_err": 0.026058333333333333,
+   "sr": 0.46944444444444444,
+   "coll": 0.005555555555555556,
+   "pred_err": 0.021194444444444443,
    "kind": {
-    "ped_occluded": 0.35555555555555557,
-    "bike_occluded": 0.5555555555555556,
-    "scooter_cutin": 0.4444444444444444,
-    "ped_dart": 0.17777777777777778,
-    "moto_cross": 0.4666666666666667,
-    "construction": 0.13333333333333333,
-    "construction_closure": 0.022222222222222223,
+    "ped_occluded": 0.4444444444444444,
+    "bike_occluded": 0.6222222222222222,
+    "scooter_cutin": 0.6444444444444445,
+    "ped_dart": 0.26666666666666666,
+    "moto_cross": 0.5111111111111111,
+    "construction": 0.2222222222222222,
+    "construction_closure": 0.044444444444444446,
     "parked_clear": 1.0
    },
    "kcoll": {
-    "ped_occluded": 0.044444444444444446,
+    "ped_occluded": 0.0,
     "bike_occluded": 0.022222222222222223,
-    "scooter_cutin": 0.15555555555555556,
+    "scooter_cutin": 0.0,
     "ped_dart": 0.0,
     "moto_cross": 0.0,
-    "construction": 0.06666666666666667,
-    "construction_closure": 0.022222222222222223,
+    "construction": 0.022222222222222223,
+    "construction_closure": 0.0,
     "parked_clear": 0.0
    }
   }
@@ -810,8 +837,8 @@
    "n": 368
   },
   "vcam_A_corr": {
-   "bias": 0.0001404484325910893,
-   "mae": 0.018786086394830256,
+   "bias": 0.00014044843259131135,
+   "mae": 0.018786086394830207,
    "n": 368
   }
  },

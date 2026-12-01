@@ -2,7 +2,7 @@
 양식 슬라이드를 복제한 골격(ppt_build/skel.pptx: 표지, 목차, 본문 16장(1단 A / 2단 B), Q&A, 감사)에 내용을 채운다.
 수치는 sonata/hdmap/paper/stats*.json 에서 읽는다 (fig10_scenarios.py, _grade_stats.py 를 먼저 돌려 둘 것).
   python3 report/make_ppt.py"""
-import copy, json, os
+import csv, glob, re, copy, json, os
 from lxml import etree
 from pptx import Presentation
 from pptx.util import Inches, Pt, Emu
@@ -18,7 +18,18 @@ NAVY, BLUE, LBLUE, PALE, INK, GREY = RGBColor(0x1F, 0x38, 0x64), RGBColor(0x2E, 
 KO, MATH = "맑은 고딕", "Cambria Math"
 NS = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main", "p": "http://schemas.openxmlformats.org/presentationml/2006/main"}
 
-prs = Presentation(os.path.join(R, "ppt_build/skel.pptx")); S = list(prs.slides)
+prs = Presentation(os.path.join(R, "ppt_build/skel3.pptx")); _ALL = list(prs.slides)
+# skel2 = skel + 영상 슬라이드 3 장(4: 데이터셋, 13: 시나리오, 18: 교착). S 는 기존 순서 그대로
+NEW = {"data": _ALL[3], "scen": _ALL[12], "post": _ALL[17], "carla": _ALL[20]}; S = [x for i, x in enumerate(_ALL) if i not in (3, 12, 17, 20)]
+VID = os.path.join(R, "videos"); STATIC = os.environ.get("PPT_STATIC") == "1"   # 1 = 영상 대신 표지 그림 (PDF 변환용)
+
+
+def video(slide, name, x, y, w, h):
+    """16:9 영상을 (x, y, w, h) 안에 맞춰 넣음, 표지 = videos/posters/<name>.jpg (클릭하면 재생, PDF 에선 표지만)"""
+    W_, H_ = (w, w * 9 / 16) if w * 9 / 16 <= h else (h * 16 / 9, h)
+    if STATIC: return image(slide, f"{VID}/posters/{name}.jpg", x, y, w, h)
+    return slide.shapes.add_movie(f"{VID}/{name}.mp4", Inches(x + (w - W_) / 2), Inches(y + (h - H_) / 2), Inches(W_), Inches(H_),
+                                  poster_frame_image=f"{VID}/posters/{name}.jpg", mime_type="video/mp4")
 
 
 # ------------------------------------------------------------------ 양식 도형 글 바꾸기 (첫 문단·첫 런 서식 유지)
@@ -133,8 +144,8 @@ s = S[3]; al = ST["slam"]["align"]; sl = ST["slam"]
 frame(s, "Ⅰ. HD Map 구축 ─ S1–S2 LiDAR-IMU SLAM과 좌표 정합", "HD Map 구축",
       [f"GLIM LiDAR-IMU SLAM(GNSS 사전정보): {sl['frames']:,} 프레임, 서브맵 840개 → RTK 고정해 {al['n_pairs']:,} 쌍으로 SE(3) 정합",
        f"정합 RMSE {al['rmse']:.3f} m (수평 {al['rmse_xy']:.3f}, 수직 {al['rmse_z']:.3f}), RTK 대비 지상 RMSE {sl['rmse']:.3f} m · 지하(RTK 끊김 > 3 s) {sl['underground_frac'] * 100:.0f} % 자동 분리"],
-      ["정합 궤적과 RTK 대비 오차", "Umeyama 정합: 최소제곱 닫힌 해"])
-image(s, FIG + "/fig2_slam_georef.png", *BL)
+      ["영상: 스캔 누적으로 지도 생성", "Umeyama 정합: 최소제곱 닫힌 해"])
+video(s, "v3_slam_map_build", *BL)   # 영상: 스캔 누적으로 지도가 만들어지는 과정 (정합 오차 그래프는 보고서 PDF 그림 2)
 text(s, *BR, [
     ("문제", "h"), ("min_{R∈SO(3), t}  (1/n) Σᵢ ‖ yᵢ − (R xᵢ + t) ‖²", "m"),
     ("① t 에 대한 미분 = 0", "b"), ("t* = μ_y − R μ_x   (중심 맞춤)", "m"),
@@ -150,14 +161,14 @@ s = S[4]
 frame(s, "Ⅰ. HD Map 구축 ─ S3 3D 자동 라벨, S4 RGB 의미 분할·BEV 투표", "HD Map 구축",
       ["S3: Patchwork++ 지면 분리 → 반사강도·높이 규칙으로 5개 클래스 → 0.05 m voxel 다수결 (65.0 M voxel)",
        "S4: Mask2Former(Mapillary Vistas) 4,890장 분할 → 0.2 m 지면 셀 투영, 가림 셀 제외 → 셀 719,822개 도로 득표율"],
-      ["3D 자동 라벨 규칙", "BEV 도로 투표"])
+      ["3D 자동 라벨 규칙", "영상: RGB 분할 → BEV 도로 투표"])
 image(s, FIG + "/fig4_labels.png", BL[0], BL[1], BL[2], 2.25)
 text(s, BL[0], BL[1] + 2.3, BL[2], 1.75, [
     ("노면표시: I > median_k(I) + 3·MAD_k   (k = 2 m 거리 구간)", "m"),
     ("높이 h = z − z_ground:  h < 0.5 저물체 · 0.5–3 물체 · > 3 m 구조물", "m"),
     ("voxel 클래스  ĉ = argmax_c Σᵢ 1[cᵢ = c]   (누적 스캔 다수결)", "m"),
     ("MAD 는 붕괴점 50 % 의 강건 척도 → 링 패턴·반사 잡음에 둔감", "c")], size=12.5)
-image(s, FIG + "/fig5_rgb_seg.png", BR[0], BR[1], BR[2], 2.25)
+video(s, "v2_rgb_seg", BR[0], BR[1], BR[2], 2.25)
 text(s, BR[0], BR[1] + 2.3, BR[2], 1.75, [
     ("셀 j 를 영상 k 에 투영: (u, v, d) = π(K_k T_k⁻¹ p_j)", "m"),
     ("가림 제외: d > D_k(u, v) + ε 이면 표 무효 (높이 ≥ 0.5 m 물체로 깊이 버퍼 D_k)", "m"),
@@ -189,9 +200,9 @@ s = S[6]; c13, c14 = CA["logs/drive13.csv"], CA["logs/drive14.csv"]
 frame(s, "Ⅰ. HD Map 구축 ─ S7 HiP-AD 지도 변환과 CARLA·Autoware 주행 검증", "HD Map 구축",
       ["Bench2Drive 형식 지도(b2d_map_infos.pkl): 중심선 60, 실선 122, 점선 2, 연석 216, 노면표시 33",
        f"보정 Lanelet2 → CARLA 국민대 월드 + Autoware 정·역방향 자율주행 모두 도착 ({c13['length_m']:.0f} m / {c14['length_m']:.0f} m, 차로 중심 편차 평균 {c13['lane_dev_mean']:.2f} m)"],
-      ["HiP-AD 입력 지도와 CARLA·Autoware 주행 궤적"])
+      ["HiP-AD 입력 지도와 CARLA 주행 영상"])
 image(s, FIG + "/fig8_hipad_map.png", A[0], A[1], 4.6, 3.6)
-image(s, FIG + "/fig9_carla_drive.png", A[0] + 4.8, A[1], A[2] - 4.8, 3.6)
+video(s, "v7_carla_drive", A[0] + 4.8, A[1], A[2] - 4.8, 3.6)
 table(s, [["경로", "결과", "거리", "평균 속도", "차로 편차 평균 / p95 / 최대", "계획 궤적 편차 p95"],
           ["정방향 r5_fwd → r7a_bwd", "도착", f"{c13['length_m']:.0f} m", f"{c13['speed_mean']:.2f} m/s", f"{c13['lane_dev_mean']:.2f} / {c13['lane_dev_p95']:.2f} / {c13['lane_dev_max']:.2f} m", f"{c13['traj_dev_p95']:.2f} m"],
           ["역방향 r7a_fwd → r5_bwd", "도착", f"{c14['length_m']:.0f} m", f"{c14['speed_mean']:.2f} m/s", f"{c14['lane_dev_mean']:.2f} / {c14['lane_dev_p95']:.2f} / {c14['lane_dev_max']:.2f} m", f"{c14['traj_dev_p95']:.2f} m"]],
@@ -394,7 +405,11 @@ table(s, rows, A[0], A[1] + 0.05, A[2], colw=[1.9] + [1.0] * len(VS), size=11, r
 text(s, A[0], A[1] + 4.3, A[2], 0.45, [("평가: 시나리오당 고정 시드 50 에피소드, 결정적 정책. 음영 열 = 제안(occl+rlag). lag 계열은 돌발 대응을 크게 올리지만 공사·폐쇄를 포기하는 경향", "c")], size=12.5)
 
 # ================================================================== 17. CARLA 폐루프 (A)
-s = S[16]; CR = SC.get("carla", {})
+s = S[16]; CR = SC.get("carla", {}); CX = {}
+for f_ in glob.glob(os.path.join(R, "../logs/carla_rl/*.csv")):          # 시간 초과율 · CARLA 충돌 센서(연석·지형 포함) 접촉률
+    for r_ in csv.DictReader(open(f_)):
+        fam = re.sub(r"_s\d+$", "", r_["policy"]); CX.setdefault(fam, []).append((r_["success"] == "0" and r_["collided"] == "0", r_["carla_col"] == "1"))
+CX = {k: (sum(a for a, _ in v) / len(v), sum(b for _, b in v) / len(v)) for k, v in CX.items()}
 frame(s, "Ⅳ. CARLA 검증 ─ 잔차 정책의 국민대 3D 월드 폐루프 이식", "CARLA 검증",
       ["ego = CARLA 물리 차량(링컨 MKZ), 캠퍼스 경로 3곳(150 m, 경사 −1.7 / +3.8 / +3.2 %) × 8종 × 5회",
        "관측 = 경로 Frenet 좌표로 학습 형식 그대로 · 물체 거동은 학습 환경을 CARLA 액터로 투영 · 인지는 참값"],
@@ -414,8 +429,9 @@ if CR:
     rows = [["시나리오 (성공률 %)"] + [f"{lab[f]} ({CR[f]['seeds']})" for f in fams]]
     for k, kn in KN: rows.append([kn] + [f"{CR[f]['kind'].get(k, float('nan')) * 100:.0f}" for f in fams])
     rows.append(["평균 성공률"] + [f"{CR[f]['sr'] * 100:.1f}" for f in fams]); rows.append(["충돌률"] + [f"{CR[f]['coll'] * 100:.1f}" for f in fams])
-    table(s, rows, A[0] + 4.8, A[1], A[2] - 4.8, colw=[1.9] + [1.2] * len(fams), size=11, rowh=0.38, hl_col=(fams.index("ppo+occl+rlag") + 1) if "ppo+occl+rlag" in fams else None)
-    text(s, A[0] + 4.8, A[1] + 4.35, A[2] - 4.8, 0.4, [("정책 시드당 120 에피소드 · post 는 경량 환경 상위 3 시드(s1, s2, s4)", "c")], size=12.5)
+    rows.append(["시간 초과 / 연석 접촉"] + [f"{CX[f][0] * 100:.0f} / {CX[f][1] * 100:.0f}" for f in fams])
+    table(s, rows, A[0] + 4.8, A[1], A[2] - 4.8, colw=[1.9] + [1.2] * len(fams), size=11, rowh=0.335, hl_col=(fams.index("ppo+occl+rlag") + 1) if "ppo+occl+rlag" in fams else None)
+    text(s, A[0] + 4.8, A[1] + 4.48, A[2] - 4.8, 0.3, [("정책 시드당 120 에피소드 · post 는 경량 환경 상위 3 시드(s1, s2, s4)", "c")], size=12.5)
 
 # ================================================================== 18. 결론 (B)
 s = S[17]
@@ -440,4 +456,57 @@ text(s, *BR, [
     ("• 주간 bag 으로 노면표시·프레임 GT 생성", "c")], size=13.5)
 
 # ================================================================== 19–20 Q&A, 감사: 양식 그대로
-out = os.path.join(R, "kookmin_hdmap_rl_presentation.pptx"); prs.save(out); print("saved", out, len(prs.slides), "slides")
+# ================================================================== 영상 슬라이드 (A 형)
+s = NEW["data"]
+frame(s, "Ⅰ. HD Map 구축 ─ 데이터셋: Sonata DN8 주행 bag 한 개", "HD Map 구축",
+      ["2026-11-17 야간·우천 1,946 s 한 번 주행: 지상 교내 도로 770 s (RTK 고정) + 지하주차장 B1–B3 1,176 s (RTK 끊김, 57 %)",
+       "6 카메라 JPEG 10 Hz · VLP-32C 10 Hz · RTK-INS 100 Hz · GNSS 5 Hz · CAN, 53 GB (원본 영상은 비공개, 지도·로그만 공개)"],
+      ["영상: 6 카메라 + LiDAR + 궤적 (2 배속)"])
+video(s, "v1_dataset_6cam", A[0], A[1], 8.45, A[3])
+text(s, A[0] + 8.6, A[1], A[2] - 8.6, A[3], [
+    ("① 지상 교내 도로", "h"), ("가로등만 있는 야간, 렌즈 빗방울 → 분할 모델 선택(Mapillary)과 야간 노면표시 보류의 원인", "c"),
+    ("② 지하 진입 경사로", "h"), ("RTK 가 끊기는 지점. 이후 위치는 LiDAR-IMU SLAM 만으로 이어 감 → 층 분리·경사로 재구성 필요", "c"),
+    ("③ 지하주차장 통로", "h"), ("기둥·주차 차량 밀집, 조도 양호. 같은 모양 층(B1·B2)이 반복 → GLIM 층 합침 문제", "c"),
+    ("화면 구성", "h"), ("위: cam5·0·1 (앞), cam4·3·2 (뒤) / 아래: 정합 궤적(붉은색 = 지하), VLP-32C 스캔(높이 색), 시각·속도·RTK 상태", "c")], size=12.5)
+s.notes_slide.notes_text_frame.text = "지도는 이 bag 하나로 만들었습니다. 야간·우천이고, 절반 이상이 RTK 가 없는 지하주차장이라는 점이 이후 단계 설계를 결정했습니다."
+
+s = NEW["scen"]
+frame(s, "Ⅲ. 잔차 강화학습 ─ 시나리오 영상: PID 기본 제어기 vs 제안 정책", "강화학습",
+      ["같은 시드에서 위 = PID 기본 제어기, 아래 = 잔차 PPO + occl + rlag (2D 학습 환경을 위에서 본 모습)",
+       "가림·튀어나옴·오토바이: PID 는 TTC < 1 s, 제안은 미리 감속 · 공사: PID 충돌, 제안 통과 · 폐쇄: 제안도 교착"],
+      ["영상: 8 종 시나리오 연속 (2 배속)"])
+video(s, "v4_scenarios_2d", A[0], A[1], 8.45, A[3])
+text(s, A[0] + 8.6, A[1], A[2] - 8.6, A[3], [
+    ("보는 법", "h"), ("남색 = ego, 붉은색 = 보행자·이륜차, 주황 = 콘, 회색 = 주차·대향차. 흐린 상자 = 가려져 정책·PID 모두 못 봄. 가는 선 = 목표 횡오프셋 y_ref", "c"),
+    ("관찰", "h"),
+    ("• 가림 물체 옆을 지날 때 제안 정책은 속도를 줄이고 바깥쪽으로 비켜 감 (occl 관측: 가림 깊이·도착 시간)", "c"),
+    ("• 공사 구간은 대향 차로로 넘어가 통과", "c"),
+    ("• 차로 폐쇄는 대향차가 양보해 서면 ego 도 서는 교착 → 다음 영상", "c")], size=12.5)
+s.notes_slide.notes_text_frame.text = "표의 숫자가 실제로 어떤 행동인지 보여 드립니다. 위가 기본 제어기, 아래가 제안 정책입니다."
+
+s = NEW["post"]
+frame(s, "Ⅲ. 잔차 강화학습 ─ 교착 영상: occl+rlag vs 진입 이후 보강 (+post)", "강화학습",
+      ["위: 대향 차로 진입 후 대향차가 양보해 서자 ego 도 서서 60 s 시간 초과 (공사·폐쇄 실패의 80–96 %)",
+       "아래: +post 는 통과 폭 F(녹색)를 관측하고, 틈이 있는데 서 있으면 −0.1 / step → 틈으로 통과"],
+      ["영상: 공사 구간 같은 시드 (2 배속)"])
+video(s, "v5_post_deadlock", A[0], A[1], 8.45, A[3])
+text(s, A[0] + 8.6, A[1], A[2] - 8.6, A[3], [
+    ("교착의 구조", "h"), ("대향차: ego 를 보고 양보 정지 → ego: 대향차를 보고 정지. 서로의 정지가 서로의 정지를 정당화 (대기 수익 −42 > 통과 기대 수익, p ≥ 0.53)", "c"),
+    ("post 의 효과", "h"), ("멈춤 벌점으로 대기 수익 −102 → 통과가 항상 유리. 5 시드 중 3 개가 교착 탈출 (공사 42–48 %)", "c"),
+    ("한계", "h"), ("2 시드는 여전히 교착 → 시드 의존. 기준 운전 시연(BC) 초기화가 다음 단계", "c")], size=12.5)
+s.notes_slide.notes_text_frame.text = "실패 분해에서 본 교착이 실제로 어떻게 생기는지, 그리고 post 가 어떻게 푸는지 보여 드립니다."
+
+# ================================================================== CARLA 영상 (A, 새 슬라이드)
+s = NEW["carla"]
+frame(s, "Ⅳ. CARLA 검증 ─ 폐루프 영상: PID vs 제안 정책, 남은 sim2sim 차이", "CARLA 검증",
+      [f"충돌: PID {CR.get('base', {}).get('coll', 0) * 100:.0f} % → 제안 정책 {CR.get('ppo+occl+post+rlag', {}).get('coll', 0) * 100:.1f} % (상자 충돌 기준). 같은 시드에서 PID 는 공사 콘·가림 보행자에 충돌, 정책은 감속·회피",
+       f"남은 차이: 정책이 오른쪽으로 밀려 연석에 걸려 서는 시간 초과 {CX.get('ppo+occl+post+rlag', (0, 0))[0] * 100:.0f} % — 2D 학습 환경에 연석이 없음"],
+      ["영상: CARLA 국민대 3D 월드 추적 카메라 (2–4 배속)"])
+video(s, "v6_carla_rl", A[0], A[1], 8.45, A[3])
+text(s, A[0] + 8.6, A[1], A[2] - 8.6, A[3], [
+    ("① 공사 구간", "h"), ("PID: 콘 구역으로 진입해 4.4 s 에 충돌. 정책: 감속 후 대향 차로로 비켜 17.5 s 에 통과", "c"),
+    ("② 가림 보행자", "h"), ("PID: 주차 차량 뒤 보행자와 충돌. 정책: 가림 영역 앞 사전 감속으로 통과", "c"),
+    ("③ 실패 사례", "h"), ("장애물 충돌은 없지만 도로 가장자리로 밀려 연석에 바퀴가 걸려 정지 → 다음 단계: 학습 환경에 연석·도로 경계와 조향 지연 추가", "c")], size=12.5)
+s.notes_slide.notes_text_frame.text = "표의 숫자가 실제로 어떤 장면인지 CARLA 에서 같은 시드로 다시 돌린 영상입니다. 성공 장면과 함께 남은 실패 유형도 보여 드립니다."
+
+out = os.path.join(R, "ppt_build/static.pptx" if STATIC else "kookmin_hdmap_rl_presentation.pptx"); prs.save(out); print("saved", out, len(prs.slides), "slides")

@@ -1,6 +1,6 @@
 """단계별 결과 PDF (논문 그림·표 자료집).  호스트에서: python3 sonata/hdmap/paper/build_pdf.py
 입력: figs/*.png (make_figures.py, fig9_carla.py), stats.json, stats_carla.json → kookmin_hdmap_stages.pdf"""
-import json, os
+import csv, glob, re, json, os
 from statistics import mean as _mean
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
@@ -235,14 +235,24 @@ if SC:
         crow = [["시나리오"] + [f.replace("ppo+", "+").replace("+occl+post+rlag", "+post") + f" ({CR[f]['seeds']})" for f in fams]]
         for k, kn in KN: crow.append([kn] + [f"{CR[f]['kind'].get(k, float('nan')) * 100:.0f}" for f in fams])
         crow.append(["평균 성공률"] + [f"{CR[f]['sr'] * 100:.1f}" for f in fams]); crow.append(["충돌률"] + [f"{CR[f]['coll'] * 100:.1f}" for f in fams])
+        CX = {}
+        for f_ in glob.glob(os.path.join(D, "../../../logs/carla_rl/*.csv")):
+            for r_ in csv.DictReader(open(f_)):
+                CX.setdefault(re.sub(r"_s\d+$", "", r_["policy"]), []).append((r_["success"] == "0" and r_["collided"] == "0", r_["carla_col"] == "1"))
+        crow.append(["시간 초과 / CARLA 접촉"] + [f"{sum(a for a, _ in CX[f]) / len(CX[f]) * 100:.0f} / {sum(b for _, b in CX[f]) / len(CX[f]) * 100:.0f}" if f in CX else "-" for f in fams])
         crow.append(["경량 환경 평균 (같은 시드)"] + [f"{_mean([rl[f]['sr'][i] for i in ([1, 2, 4] if f == 'ppo+occl+post+rlag' else range(CR[f]['seeds']))]) * 100:.1f}" if f in rl else "-" for f in fams])
         CARLA_RL = [CondPageBreak(80 * mm), H2("잔차 정책의 CARLA 국민대 3D 폐루프 (rl/carla_rl_eval.py)"),
             P("학습한 정책을 CARLA에 그대로 올렸다. ego는 CARLA 물리 차량(링컨 MKZ, 소나타 대역)이고, 캠퍼스 경로 3곳(150 m, 경사 -1.7 / +3.8 / +3.2 %, 방위 변화 +62 / -18 / +27°)을 달린다. "
               "경로를 따라 Frenet 좌표(s, d)로 바꿔 정책에 학습과 같은 형식의 관측을 준다. 조향은 앞바퀴 최대 조향각(70°)으로 정규화하고, "
-              "가속은 명령 속도 적분 + 속도 되먹임 + 경사 보상(g·sin 피치)으로 throttle/brake를 만든다. 시나리오 물체는 학습 환경의 거동을 CARLA 액터(물리 끔)로 비추고, 인지는 참값 + 가림 규칙이다. "
+              "학습 도로는 직선이므로 조향에 경로 곡률 피드포워드(tan δ = tan δ_F + L·κ(s))를 더하고, 실측한 조향 이득(δ_eff/δ_cmd ≈ 0.93 − 0.01 v, rl/carla_steer_sysid.py)으로 나눈다. "
+              "종방향은 실측에서 brake 0.1이 이미 9–13 m/s²로 포화하고 저단 엔진 브레이크가 −5 m/s²여서(rl/carla_long_sysid.py) 페달 대응표 대신 진행 방향 속도 v + a·dt를 직접 지정했다(판단 검증용 이상화). 시나리오 물체는 학습 환경의 거동을 CARLA 액터(물리 끔)로 비추고, 인지는 참값 + 가림 규칙이다. "
               f"경로 3곳 × 8종 × 5회 = 정책 시드당 120 에피소드. 2D 운동학 1 스텝 예측과 실제 CARLA 차량 위치의 차이는 평균 {_mean([CR[f]['pred_err'] for f in fams]) * 100:.1f} cm였다."),
             table(crow, [42 * mm] + [(W - 42 * mm) / len(fams)] * len(fams)),
-            Paragraph("성공률 %(괄호는 시드 수). 마지막 줄은 같은 시드의 경량 2D 환경 평균 성공률이다. post는 경량 환경 상위 3개 시드(s1, s2, s4)만 올렸다.", st["cap"])]
+            Paragraph("성공률 %(괄호는 시드 수). 마지막 줄은 같은 시드의 경량 2D 환경 평균 성공률이다. post는 경량 환경 상위 3개 시드(s1, s2, s4)만 올렸다. CARLA 접촉은 충돌 센서 기준(연석·정적 지형 포함).", st["cap"]),
+            P("상자 충돌률은 PID 33 %에서 정책 0.6–2.2 %로 줄어 학습 환경의 위험 회피가 CARLA 차량 동역학에서도 유지된다. "
+              "반면 성공률은 36–49 %로 PID(46 %)와 비슷한데, 실패 대부분이 충돌이 아닌 시간 초과이다. 추적해 보면 정책이 오른쪽으로 d ≈ −1.3 m까지 밀려 "
+              "연석에 바퀴가 걸려 서는 경우가 많다(CARLA 충돌 센서 접촉 30–77 %, 상대는 static.unknown). 2D 학습 환경에는 연석이 없고 차로 밖 1 m를 넘어야 이탈로 보기 때문이다. "
+              "다음 단계는 학습 환경에 연석·도로 경계와 조향 지연을 넣고 다시 학습하는 것이다.")]
     story += [PageBreak(), H1("S8. 지도 활용 2: 돌발 시나리오와 잔차 강화학습"),
               P("완성된 지도를 CARLA 국민대 3D 월드(Kookmin_carla_3d)와 Autoware psim에 올리고, 캠퍼스에서 실제로 자주 만나는 돌발 상황 8종을 정의했다: "
                 "주차 차량 뒤 보행자·자전거 튀어나옴(가림), 킥보드 끼어들기, 보행자 튀어나옴, 오토바이 횡단, 공사 구간(콘·작업자 + 대향차), 차로 폐쇄, 주차 차량 통과. "
